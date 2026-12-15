@@ -2426,6 +2426,13 @@ def panic(message: str) -> Action:
     return Action(Declarations(), PanicDecl(message))
 
 
+def _require_call(expr: TypedExprDecl, operation: str) -> CallDecl:
+    if not isinstance(expr.expr, CallDecl):
+        msg = f"{operation} requires a function call"
+        raise TypeError(msg)
+    return expr.expr
+
+
 def set_cost(expr: BaseExpr, cost: i64Like) -> Action:
     """Set the cost of the given expression."""
     from .builtins import i64  # noqa: PLC0415
@@ -2434,8 +2441,7 @@ def set_cost(expr: BaseExpr, cost: i64Like) -> Action:
     cost_runtime = to_runtime_expr(convert(cost, i64))
     typed_expr_decl = expr_runtime.__egg_typed_expr__
     cost_decl = cost_runtime.__egg_typed_expr__.expr
-    expr_decl = typed_expr_decl.expr
-    assert isinstance(expr_decl, CallDecl), "Can only set cost of calls, not literals or vars"
+    expr_decl = _require_call(typed_expr_decl, "set_cost")
     if isinstance(cost_decl, LitDecl) and isinstance(cost_decl.value, int) and cost_decl.value < 0:
         msg = "Dynamic extraction costs must be nonnegative"
         raise ValueError(msg)
@@ -2460,8 +2466,7 @@ def delete(expr: BaseExpr) -> Action:
     """Create a delete expression."""
     runtime_expr = to_runtime_expr(expr)
     typed_expr = runtime_expr.__egg_typed_expr__
-    call_decl = typed_expr.expr
-    assert isinstance(call_decl, CallDecl), "Can only delete calls, not literals or vars"
+    call_decl = _require_call(typed_expr, "delete")
     return Action(runtime_expr.__egg_decls__, ChangeDecl(typed_expr.tp, call_decl, "delete"))
 
 
@@ -2469,8 +2474,7 @@ def subsume(expr: Expr) -> Action:
     """Subsume an expression so it cannot be matched against or extracted"""
     runtime_expr = to_runtime_expr(expr)
     typed_expr = runtime_expr.__egg_typed_expr__
-    call_decl = typed_expr.expr
-    assert isinstance(call_decl, CallDecl), "Can only subsume calls, not literals or vars"
+    call_decl = _require_call(typed_expr, "subsume")
     return Action(runtime_expr.__egg_decls__, ChangeDecl(typed_expr.tp, call_decl, "subsume"))
 
 
@@ -2631,8 +2635,7 @@ class _SetBuilder(Generic[BASE_EXPR]):
     def to(self, rhs: BASE_EXPR) -> Action:
         lhs = to_runtime_expr(self.lhs)
         rhs = convert_to_same_type(rhs, lhs)
-        lhs_expr = lhs.__egg_typed_expr__.expr
-        assert isinstance(lhs_expr, CallDecl), "Can only set function calls"
+        lhs_expr = _require_call(lhs.__egg_typed_expr__, "set_")
         return Action(
             Declarations.create(lhs, rhs),
             SetDecl(lhs.__egg_typed_expr__.tp, lhs_expr, rhs.__egg_typed_expr__.expr),
@@ -2890,10 +2893,7 @@ def get_cost(expr: BaseExpr) -> i64:
     Return a lookup of the cost of an expression. If not set, won't match.
     """
     runtime_expr = to_runtime_expr(expr)
-    expr_decl = runtime_expr.__egg_typed_expr__.expr
-    if not isinstance(expr_decl, CallDecl):
-        msg = "Can only get cost of function calls, not literals or variables"
-        raise TypeError(msg)
+    expr_decl = _require_call(runtime_expr.__egg_typed_expr__, "get_cost")
     return cast(
         "i64",
         RuntimeExpr.__from_values__(
