@@ -1986,14 +1986,14 @@ def test_collection_partial(ctor, args):
 def test_extract_variadic_function_with_overloaded_name() -> None:
     graph = EGraph()
     graph.let("sum", i64(1) + i64(2))
-    fn = UnstableFn(join, String("a"), String("b"), String("c"))
+    fn = convert(partial(join, String("a"), String("b"), String("c")), UnstableFn[String])
     graph.let("concat", fn)
     assert graph.extract(fn) == fn
 
 
 def test_extract_bound_variadic_method() -> None:
-    xs, ys = Vec[i64]([1]), Vec[i64]([2])
-    fn = UnstableFn(xs.append, ys)
+    xs, ys = Vec([i64(1)]), Vec([i64(2)])
+    fn: UnstableFn[Vec[i64]] = UnstableFn(xs.append, ys)
     graph = EGraph()
     graph.let("f", fn)
     assert graph.extract(graph.extract(fn)()).value == (i64(1), i64(2))
