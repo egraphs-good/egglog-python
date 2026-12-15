@@ -7,7 +7,6 @@ from __future__ import annotations
 import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from itertools import batched
 from typing import TYPE_CHECKING, TypeAlias, assert_never
 
 import black
@@ -330,8 +329,6 @@ class PrettyContext:
             case CallDecl(_, _, _):
                 return self._call(decl, parens)
             case PartialCallDecl(CallDecl(ref, typed_args, bound)):
-                if ref == InitRef(Ident.builtin("Map")):
-                    return self._map(JustTypeRef(ref.ident, bound), list(typed_args), partial=True), "fn"
                 if isinstance(ref, ClassMethodRef) and bound:
                     fn = f"{JustTypeRef(ref.ident, bound)}.{ref.method_name}"
                     return f"UnstableFn({', '.join([fn, *map(self, typed_args)])})", "fn"
@@ -455,10 +452,6 @@ class PrettyContext:
             l, r = self(args[0]), self(args[1])
             return f"ne({l}).to({r})", "Unit"
         signature = self.decls.get_callable_decl(ref).signature
-        if ref == InitRef(Ident.builtin("Map")):
-            tp = JustTypeRef(ref.ident, decl.bound_tp_params)
-            return self._map(tp, args), ref.ident.name
-
         # Determine how many of the last arguments are defaults, by iterating from the end and comparing the arg with the default
         n_defaults = 0
         # Dont try counting defaults for function application
@@ -508,23 +501,6 @@ class PrettyContext:
             else self(a, parens=False, unwrap_lit=unwrap_lit)
             for a in args
         ]
-
-    def _map(self, tp: JustTypeRef, args: list[TypedExprDecl], *, partial: bool = False) -> str:
-        if not args:
-            return f"UnstableFn({tp})" if partial else f"{tp}()"
-        prefix = f"UnstableFn({tp}, " if partial else f"{tp}("
-        items = self._call_args(args, False, tp.args)
-        # Only use a dict when Python cannot collapse authored pairs or compare symbolic keys.
-        distinct = {
-            key.expr.parts
-            for key in args[::2]
-            if isinstance(key.expr, LitDecl) and type(key.expr.value) in (int, str, bool)
-        }
-        if len(distinct) * 2 == len(args):
-            body = ", ".join(f"{k}: {v}" for k, v in batched(items, 2))
-            return f"{prefix}{{{body}}})"
-        items = [f"({k}, {v})" for k, v in batched(items, 2)]
-        return f"{prefix}[{', '.join(items)}])"
 
     def _call_inner(  # noqa: C901, PLR0911, PLR0912
         self,

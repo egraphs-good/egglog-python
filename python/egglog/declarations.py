@@ -809,8 +809,10 @@ class FunctionSignature:
         if count <= len(self.arg_types):
             return self.arg_types[:count]
         extra = count - len(self.arg_types)
-        if not self.var_arg_types or extra % len(self.var_arg_types):
+        if not self.var_arg_types:
             raise ValueError(f"Invalid argument count {count} for {self}")
+        if extra % len(self.var_arg_types):
+            raise ValueError(f"Expected groups of {len(self.var_arg_types)} arguments, got {extra}")
         return self.arg_types + self.var_arg_types * (extra // len(self.var_arg_types))
 
 
