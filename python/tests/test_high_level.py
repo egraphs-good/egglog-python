@@ -80,6 +80,31 @@ def test_per_egraph_configuration() -> None:
     assert not egraph.no_decomp()
 
 
+def test_class_variables_without_future_annotations() -> None:
+    # This module opts into string annotations. A fresh interpreter uses the
+    # default mechanism, including deferred annotations on Python 3.14.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from typing import ClassVar
+from egglog import EGraph, Expr, i64
+
+class Number(Expr):
+    empty: ClassVar["Number"]
+    one: ClassVar[i64] = i64(1)
+
+graph = EGraph()
+graph.register(Number.empty)
+assert graph.extract(Number.one) == i64(1)
+assert graph.extract(Number.empty) == Number.empty
+""",
+        ],
+        check=True,
+    )
+
+
 def test_independent_egraphs_run_concurrently_after_setup() -> None:
     # A fresh process verifies that the public setup below resolves lazy declarations.
     subprocess.run(

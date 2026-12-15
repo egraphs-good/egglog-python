@@ -138,14 +138,10 @@ IGNORED_ATTRIBUTES = {
     "__dict__",
     "__weakref__",
     "__orig_bases__",
-    "__annotations__",
     "__qualname__",
     "__firstlineno__",
     "__static_attributes__",
     "__match_args__",
-    # Added in 3.14
-    # https://egraphs.zulipchat.com/#narrow/channel/375765-egg.2Fegglog/topic/Cost.20function.3A.20using.20function.20values.20of.20subtrees/near/577236488
-    "__classdictcell__",
     # Ignore all reflected binary method
     *(f"__r{m[2:]}" for m in NUMERIC_BINARY_METHODS),
 }
@@ -470,8 +466,10 @@ def _generate_class_decls(  # noqa: C901,PLR0912
     ##
     # Register class variables
     ##
-    # Create a dummy type to pass to get_type_hints to resolve the annotations we have
-    _Dummytype = type("_DummyType", (), {"__annotations__": namespace.get("__annotations__", {})})
+    # Let type build the annotation descriptor on Python 3.14. Its deferred
+    # annotation function belongs to the class, not to the Egglog methods.
+    annotation_keys = ("__annotations__", "__annotate__", "__annotate_func__", "__classdictcell__")
+    _Dummytype = type("_DummyType", (), {k: namespace.pop(k) for k in annotation_keys if k in namespace})
     # Resolve annotations before sharing this class with worker threads.
     for k, v in get_type_hints(_Dummytype, globalns=frame.f_globals, localns=frame.f_locals).items():
         if getattr(v, "__origin__", None) == ClassVar:
