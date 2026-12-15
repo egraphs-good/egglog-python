@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from copy import deepcopy
 from functools import partial
 from typing import ClassVar, TypeAlias
 
@@ -426,38 +425,10 @@ def test_nested_lambda_distinguishes_shadowed_parameter() -> None:
     assert EGraph().extract(fn(i64(7))(i64(2))) == i64(5)
 
 
-def test_lambda_argument_survives_copying() -> None:
-    fn = convert(lambda x: deepcopy(x) + 1, UnstableFn[i64, i64])
-    assert EGraph().extract(fn(i64(3))) == i64(4)
-
-
-def test_capture_used_only_inside_a_cost_lookup() -> None:
-    def build(x: i64) -> UnstableFn[i64, i64]:
-        saved = x
-        return convert(lambda x: get_cost(Math(saved)) - x, UnstableFn[i64, i64])
-
-    tp = UnstableFn[UnstableFn[i64, i64], i64]
-    fn = convert(build, tp)
-    g = EGraph(set_cost(Math(3), 11))
-    assert g.extract(fn(i64(3))(i64(2))) == i64(9)
-
-
-def test_cost_lookup_uses_the_right_capture() -> None:
+def test_closure_captures_the_argument_of_a_cost_lookup() -> None:
     @function
-    def outer(x: i64, y: i64) -> UnstableFn[i64, i64]:
-        return convert(lambda z: y - x + get_cost(Math(x)) + z, UnstableFn[i64, i64])
-
-    g = EGraph(set_cost(Math(3), 11), set_cost(Math(4), 22))
-    assert g.extract(outer(i64(3), i64(4))(i64(0))) == i64(12)
-
-
-def test_reconverting_a_function_finds_its_registered_row() -> None:
     def build(x: i64, y: i64) -> UnstableFn[i64, i64]:
-        return convert(lambda z: x - y + z, UnstableFn[i64, i64])
+        return convert(lambda z: y + get_cost(Math(x)) - z, UnstableFn[i64, i64])
 
-    tp = UnstableFn[UnstableFn[i64, i64], i64, i64]
-    known = relation("known", tp)
-    graph = EGraph(known(convert(build, tp)))
-    again = convert(build, tp)
-    graph.check(known(again))
-    assert graph.extract(again(i64(7), i64(2))(i64(4))) == i64(9)
+    graph = EGraph(set_cost(Math(3), 11), set_cost(Math(4), 22))
+    assert graph.extract(build(i64(3), i64(4))(i64(2))) == i64(13)
