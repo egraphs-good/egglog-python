@@ -1679,7 +1679,9 @@ class EGraphState:
             args = tuple(
                 TypedExprDecl(tp, self.value_to_expr(tp, v)) for v, tp in zip(partial_args, arg_types, strict=True)
             )
-            bound = return_tp.args if signature.var_arg_types else ()
+            bound = (
+                return_tp.args if signature.var_arg_types and isinstance(callable_ref, ClassMethodRef | InitRef) else ()
+            )
             return PartialCallDecl(CallDecl(callable_ref, args, bound))
         raise ValueError(f"Function '{name}' not found")
 
@@ -1827,7 +1829,6 @@ class FromEggState:
             signature = self.decls.get_callable_decl(callable_ref).signature
             assert isinstance(signature, FunctionSignature)
             term_args = term.args[::-1] if signature.reverse_args else term.args
-            arg_types = signature.argument_types(len(term_args))
             if isinstance(callable_ref, ClassMethodRef | InitRef | MethodRef):
                 # Need OR in case we have class method whose class was never added as a sort, which would happen
                 # if the class method didn't return that type and no other function did. In this case, we don't need
@@ -1844,8 +1845,10 @@ class FromEggState:
                     bound_args = ()
                 try:
                     tcs.infer_typevars(signature.semantic_return_type, tp)
+                    # One Egglog name can have several arities, e.g. integer + and string join.
+                    arg_types = signature.argument_types(len(term_args))
                     resolved = [tcs.substitute_typevars(t) for t in arg_types]
-                except TypeConstraintError:
+                except (TypeConstraintError, ValueError):
                     continue
                 args = tuple(self.resolve_term(a, t) for a, t in zip(term_args, resolved, strict=True))
                 # Empty variadics provide no types to infer from. Partials also need a typed callable.
@@ -1853,7 +1856,9 @@ class FromEggState:
                 needs_bound = (partial and signature.var_arg_types) or not signature.semantic_return_type.vars.issubset(
                     arg_vars
                 )
-                bound_tp_params = bound_args if needs_bound else ()
+                bound_tp_params = (
+                    bound_args if needs_bound and isinstance(callable_ref, ClassMethodRef | InitRef) else ()
+                )
                 return CallDecl(callable_ref, args, bound_tp_params)
         raise ValueError(
             f"Could not find callable ref for call {term}. None of these refs matched the types: {possible_callable_refs}"
