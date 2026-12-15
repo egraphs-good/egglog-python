@@ -1259,19 +1259,12 @@ _lambda_bindings = count()
 
 
 def _convert_function(fn: FunctionType) -> UnstableFn:
-    """
-    Converts a function type to an unstable function. This function will be an anon function in egglog.
-
-    Would just be UnstableFn(function(a)) but we have to account for unbound vars within the body.
-
-    This means that we have to turn all of those unbound vars into args to the function, and then
-    partially apply them, alongside storing the eager primitive body for the function.
-    """
+    """Trace a Python function, then bind its free variables as the first arguments of a partial."""
     decls = Declarations()
     return_type, *arg_types = [resolve_type_annotation_mutate(decls, tp) for tp in get_type_args()]
-    arg_names = [p.name for p in signature(fn).parameters.values()]
-    # A nested lambda can reuse a name and a type from its enclosing scope.
-    # Keep its arguments distinct until we assign positions below.
+    arg_names = signature(fn).parameters
+    # In `saved = x; lambda x: saved - x`, Python resolves the two names correctly.
+    # Both symbolic values are called x, so comparing by name would turn the body into x - x.
     arg_decls = [
         TypedExprDecl(tp.to_just(), UnboundVarDecl(name, binding=next(_lambda_bindings)))
         for name, tp in zip(arg_names, arg_types, strict=True)
@@ -1282,29 +1275,23 @@ def _convert_function(fn: FunctionType) -> UnstableFn:
         )
     res_expr = res.__egg_typed_expr__
     decls |= res
-    # these are all the args that appear in the body that are not bound by the args of the function
     bound = set(arg_decls)
-    unbound_vars = [v for v in collect_unbound_vars(res_expr) if v not in bound]
-    used_names = set(arg_names)
-    capture_names: list[str] = []
-    for i, typed_arg in enumerate(unbound_vars):
-        name = cast("UnboundVarDecl", typed_arg.expr).name
-        if name in used_names:
-            name = f"_{name}_{i}"
-            while name in used_names:
-                name += "_"
-        used_names.add(name)
-        capture_names.append(name)
-    # prefix the args with them
-    all_args = tuple(unbound_vars + arg_decls)
-    normalized_args = tuple(
-        TypedExprDecl(typed_arg.tp, UnboundVarDecl(name, f"_{i}"))
-        for i, (typed_arg, name) in enumerate(zip(all_args, (*capture_names, *arg_names), strict=True))
-    )
-    res_expr = replace_typed_expr(res_expr, dict(zip(all_args, normalized_args, strict=True)))
-    fn_ref = UnnamedFunctionRef(normalized_args, res_expr)
+    captures = [v for v in collect_unbound_vars(res_expr) if v not in bound]
+
+    # Give each argument a stable position. The partial's Python signature also
+    # needs unique names, so rename a capture if it would hide a parameter.
+    names = set(arg_names)
+    normalized = {}
+    for i, arg in enumerate([*captures, *arg_decls]):
+        name = cast("UnboundVarDecl", arg.expr).name
+        if arg not in bound:
+            while name in names:
+                name = "_" + name
+            names.add(name)
+        normalized[arg] = TypedExprDecl(arg.tp, UnboundVarDecl(name, f"_{i}"))
+    fn_ref = UnnamedFunctionRef(tuple(normalized.values()), replace_typed_expr(res_expr, normalized))
     fn = RuntimeFunction(Thunk.value(decls), Thunk.value(fn_ref))
-    return UnstableFn(fn, *(RuntimeExpr.__from_values__(decls, v) for v in unbound_vars))
+    return UnstableFn(fn, *(RuntimeExpr.__from_values__(decls, v) for v in captures))
 
 
 converter(FunctionType, UnstableFn, _convert_function)

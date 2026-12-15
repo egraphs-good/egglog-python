@@ -191,7 +191,7 @@ def _rule_variable_names(rule: RuleDecl) -> set[str]:  # noqa: C901, PLR0912
                 names.add(emitted_name.removeprefix("$"))
             case LetRefDecl(name):
                 names.add(_normalize_global_let_name(name).removeprefix("$"))
-            case CallDecl(_, args) | GetCostDecl(CallDecl(_, args)) | PartialCallDecl(CallDecl(_, args)):
+            case CallDecl(_, args) | GetCostDecl(_, args) | PartialCallDecl(CallDecl(_, args)):
                 for arg in args:
                     visit_expr(arg.expr)
             case LitDecl() | PyObjectDecl() | ValueDecl() | DummyDecl():
@@ -1456,7 +1456,7 @@ class EGraphState:
         match expr:
             case CallDecl(ref, args, _):
                 egg_fn, reverse_args = self.callable_ref_to_egg(ref)
-            case GetCostDecl(CallDecl(ref, args)):
+            case GetCostDecl(ref, args):
                 egg_fn = self.create_cost_table(ref)
                 _, reverse_args = self.callable_ref_to_egg(ref)
             case _:
@@ -1748,7 +1748,7 @@ def _exprs_multiple_parents(typed_expr: TypedExprDecl) -> list[TypedExprDecl]:
         if node is not typed_expr:
             traversal_order.append(node)
         match node.expr:
-            case CallDecl(args=args) | GetCostDecl(CallDecl(args=args)) | PartialCallDecl(CallDecl(args=args)):
+            case CallDecl(args=args) | GetCostDecl(args=args) | PartialCallDecl(CallDecl(args=args)):
                 for child in args:
                     parent_counts[child] = parent_counts.get(child, 0) + 1
                 stack.extend(reversed(args))
@@ -1770,7 +1770,7 @@ def _contains_unbound_var(typed_expr: TypedExprDecl) -> bool:
         match node.expr:
             case UnboundVarDecl():
                 return True
-            case CallDecl(args=args) | GetCostDecl(CallDecl(args=args)) | PartialCallDecl(CallDecl(args=args)):
+            case CallDecl(args=args) | GetCostDecl(args=args) | PartialCallDecl(CallDecl(args=args)):
                 stack.extend(args)
             case _:
                 pass

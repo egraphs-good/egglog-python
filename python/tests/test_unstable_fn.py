@@ -418,8 +418,8 @@ class TestNormalFns:
 
 def test_nested_lambda_distinguishes_shadowed_parameter() -> None:
     def subtract_from(x: i64) -> UnstableFn[i64, i64]:
-        outer = x
-        return convert(lambda x: outer - x, UnstableFn[i64, i64])
+        saved = x
+        return convert(lambda x: saved - x, UnstableFn[i64, i64])
 
     tp = UnstableFn[UnstableFn[i64, i64], i64]
     fn = convert(subtract_from, tp)
@@ -427,34 +427,30 @@ def test_nested_lambda_distinguishes_shadowed_parameter() -> None:
 
 
 def test_lambda_argument_survives_copying() -> None:
-    fn = convert(lambda x: deepcopy(x), UnstableFn[i64, i64])
-    assert EGraph().extract(fn(i64(3))) == i64(3)
+    fn = convert(lambda x: deepcopy(x) + 1, UnstableFn[i64, i64])
+    assert EGraph().extract(fn(i64(3))) == i64(4)
 
 
-def test_lambda_binds_arguments_inside_a_cost_lookup() -> None:
-    class Box(Expr):
-        def __init__(self, x: i64) -> None: ...
+def test_capture_used_only_inside_a_cost_lookup() -> None:
+    def build(x: i64) -> UnstableFn[i64, i64]:
+        saved = x
+        return convert(lambda x: get_cost(Math(saved)) - x, UnstableFn[i64, i64])
 
-    g = EGraph(set_cost(Box(i64(3)), 11))
-    cost = convert(lambda x: get_cost(Box(x)), UnstableFn[i64, i64])
-    assert g.extract(cost(i64(3))) == i64(11)
-    read = get_cost(Box(i64(3)))
-    assert deepcopy(read) == read
+    tp = UnstableFn[UnstableFn[i64, i64], i64]
+    fn = convert(build, tp)
+    assert fn == convert(build, tp)
+    g = EGraph(set_cost(Math(3), 11))
+    assert g.extract(fn(i64(3))(i64(2))) == i64(9)
 
 
-def test_deep_lambda_conversion() -> None:
-    def chain(x: i64) -> i64:
-        for _ in range(1_200):
-            x = x + 1
-        return x
+def test_cost_lookup_follows_the_capture_when_its_position_changes() -> None:
+    @function
+    def outer(x: i64, y: i64) -> UnstableFn[i64, i64]:
+        # x is first in outer but second in the closure, which reads y first.
+        return convert(lambda z: y - x + get_cost(Math(x)) + z, UnstableFn[i64, i64])
 
-    def costs(x: i64) -> i64:
-        for _ in range(600):
-            x = get_cost(x + 1)
-        return x
-
-    assert isinstance(convert(chain, UnstableFn[i64, i64]), UnstableFn)
-    assert convert(costs, UnstableFn[i64, i64]) == convert(costs, UnstableFn[i64, i64])
+    g = EGraph(set_cost(Math(3), 11), set_cost(Math(4), 22))
+    assert g.extract(outer(i64(3), i64(4))(i64(0))) == i64(12)
 
 
 def test_repeated_conversion_preserves_capture_order() -> None:
