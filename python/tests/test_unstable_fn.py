@@ -413,3 +413,22 @@ class TestNormalFns:
         egglog = egraph.as_egglog_string
         assert "_lambda_0" in egglog
         assert "_lambda_1" in egglog
+
+
+def test_nested_lambda_distinguishes_shadowed_parameter() -> None:
+    def subtract_from(x: i64) -> UnstableFn[i64, i64]:
+        saved = x
+        return convert(lambda x: saved - x, UnstableFn[i64, i64])
+
+    tp = UnstableFn[UnstableFn[i64, i64], i64]
+    fn = convert(subtract_from, tp)
+    assert EGraph().extract(fn(i64(7))(i64(2))) == i64(5)
+
+
+def test_closure_captures_the_argument_of_a_cost_lookup() -> None:
+    @function
+    def build(x: i64, y: i64) -> UnstableFn[i64, i64]:
+        return convert(lambda z: y + get_cost(Math(x)) - z, UnstableFn[i64, i64])
+
+    graph = EGraph(set_cost(Math(3), 11), set_cost(Math(4), 22))
+    assert graph.extract(build(i64(3), i64(4))(i64(2))) == i64(13)

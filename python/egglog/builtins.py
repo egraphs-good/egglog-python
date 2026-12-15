@@ -1255,41 +1255,20 @@ converter(partial, UnstableFn, lambda p: UnstableFn[*get_type_args()](p.func, *p
 
 
 def _convert_function(fn: FunctionType) -> UnstableFn:
-    """
-    Converts a function type to an unstable function. This function will be an anon function in egglog.
-
-    Would just be UnstableFn(function(a)) but we have to account for unbound vars within the body.
-
-    This means that we have to turn all of those unbound vars into args to the function, and then
-    partially apply them, alongside storing the eager primitive body for the function.
-    """
+    """Trace a Python function, then partially apply its free variables."""
     decls = Declarations()
     return_type, *arg_types = [resolve_type_annotation_mutate(decls, tp) for tp in get_type_args()]
-    arg_names = [p.name for p in signature(fn).parameters.values()]
-    arg_decls = [
-        TypedExprDecl(tp.to_just(), UnboundVarDecl(name)) for name, tp in zip(arg_names, arg_types, strict=True)
-    ]
+    parameters = {
+        name: TypedExprDecl(tp.to_just(), LambdaParameterDecl(name))
+        for name, tp in zip(signature(fn).parameters, arg_types, strict=True)
+    }
     with set_current_ruleset(None):
-        res = resolve_literal(
-            return_type, fn(*(RuntimeExpr.__from_values__(decls, a) for a in arg_decls)), Thunk.value(decls)
-        )
-    res_expr = res.__egg_typed_expr__
+        args = (RuntimeExpr.__from_values__(decls, arg) for arg in parameters.values())
+        res = resolve_literal(return_type, fn(*args), Thunk.value(decls))
     decls |= res
-    # these are all the args that appear in the body that are not bound by the args of the function
-    unbound_vars = list(collect_unbound_vars(res_expr) - set(arg_decls))
-    # prefix the args with them
-    all_args = tuple(unbound_vars + arg_decls)
-    normalized_args = tuple(
-        TypedExprDecl(
-            typed_arg.tp,
-            UnboundVarDecl(cast("UnboundVarDecl", typed_arg.expr).name, f"_{i}"),
-        )
-        for i, typed_arg in enumerate(all_args)
-    )
-    res_expr = replace_typed_expr(res_expr, dict(zip(all_args, normalized_args, strict=True)))
-    fn_ref = UnnamedFunctionRef(normalized_args, res_expr)
-    fn = RuntimeFunction(Thunk.value(decls), Thunk.value(fn_ref))
-    return UnstableFn(fn, *(RuntimeExpr.__from_values__(decls, v) for v in unbound_vars))
+    ref, captures = UnnamedFunctionRef.from_body(parameters, res.__egg_typed_expr__)
+    function = RuntimeFunction(Thunk.value(decls), Thunk.value(ref))
+    return UnstableFn(function, *(RuntimeExpr.__from_values__(decls, arg) for arg in captures))
 
 
 converter(FunctionType, UnstableFn, _convert_function)

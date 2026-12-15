@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Keep outer values distinct when an `UnstableFn` parameter reuses their name [#484](https://github.com/egraphs-good/egglog-python/pull/484).
 - Make `convert()` and mixed binary operators agree when a value matches multiple abstract base classes [#483](https://github.com/egraphs-good/egglog-python/pull/483).
 - Fix `ClassVar` declarations on Python 3.14 when a module uses the default annotation behavior [#482](https://github.com/egraphs-good/egglog-python/pull/482).
 - Publish releases with `uv`, then tag and fast-forward `main` directly without a release PR or redundant CI.
