@@ -330,8 +330,11 @@ class PrettyContext:
             case CallDecl(_, _, _):
                 return self._call(decl, parens)
             case PartialCallDecl(CallDecl(ref, typed_args, bound)):
-                if isinstance(ref, InitRef) and self.decls.get_callable_decl(ref).signature == "collection-of":
-                    return self._collection(JustTypeRef(ref.ident, bound), list(typed_args), partial=True), "fn"
+                if ref == InitRef(Ident.builtin("Map")):
+                    return self._map(JustTypeRef(ref.ident, bound), list(typed_args), partial=True), "fn"
+                if isinstance(ref, ClassMethodRef) and bound:
+                    fn = f"{JustTypeRef(ref.ident, bound)}.{ref.method_name}"
+                    return f"UnstableFn({', '.join([fn, *map(self, typed_args)])})", "fn"
                 return self._pretty_partial(ref, list(typed_args), parens), "fn"
             case PyObjectDecl(pickled):
                 value = cloudpickle.loads(pickled)
@@ -452,17 +455,16 @@ class PrettyContext:
             l, r = self(args[0]), self(args[1])
             return f"ne({l}).to({r})", "Unit"
         signature = self.decls.get_callable_decl(ref).signature
-        if signature == "collection-of":
-            assert isinstance(ref, InitRef)
+        if ref == InitRef(Ident.builtin("Map")):
             tp = JustTypeRef(ref.ident, decl.bound_tp_params)
-            return self._collection(tp, args), ref.ident.name
+            return self._map(tp, args), ref.ident.name
 
         # Determine how many of the last arguments are defaults, by iterating from the end and comparing the arg with the default
         n_defaults = 0
         # Dont try counting defaults for function application
         if isinstance(signature, FunctionSignature):
             for arg, default in zip(
-                reversed(args), reversed(signature.arg_defaults), strict=not signature.var_arg_type
+                reversed(args), reversed(signature.arg_defaults), strict=not signature.var_arg_types
             ):
                 if arg.expr != default:
                     break
@@ -488,7 +490,7 @@ class PrettyContext:
             expr_name = None
         res = self._call_inner(ref, args, decl.bound_tp_params, parens)
         expr = (
-            (f"{res[0]}({', '.join(self(a, parens=False, unwrap_lit=res[2]) for a in res[1])})")
+            f"{res[0]}({', '.join(self._call_args(res[1], res[2], decl.bound_tp_params))})"
             if isinstance(res, tuple)
             else res
         )
@@ -498,26 +500,30 @@ class PrettyContext:
             return expr_name, tp_name
         return expr, tp_name
 
-    def _collection(self, tp: JustTypeRef, args: list[TypedExprDecl], *, partial: bool = False) -> str:
+    def _call_args(self, args: list[TypedExprDecl], unwrap_lit: bool, bound: tuple[JustTypeRef, ...]) -> list[str]:
+        # Bare Python callables do not carry enough type information for a generic class.
+        return [
+            f"convert({self(a)}, {a.tp})"
+            if not unwrap_lit and not bound and isinstance(a.expr, PartialCallDecl)
+            else self(a, parens=False, unwrap_lit=unwrap_lit)
+            for a in args
+        ]
+
+    def _map(self, tp: JustTypeRef, args: list[TypedExprDecl], *, partial: bool = False) -> str:
         if not args:
             return f"UnstableFn({tp})" if partial else f"{tp}()"
         prefix = f"UnstableFn({tp}, " if partial else f"{tp}("
-        # A bare Python callable cannot supply an inferred collection element type.
-        items = [
-            f"convert({self(a)}, {a.tp})" if not tp.args and isinstance(a.expr, PartialCallDecl) else self(a)
-            for a in args
-        ]
-        if tp.ident == Ident.builtin("Map"):
-            # Only use a dict when Python cannot collapse authored pairs or compare symbolic keys.
-            distinct = {
-                key.expr.parts
-                for key in args[::2]
-                if isinstance(key.expr, LitDecl) and type(key.expr.value) in (int, str, bool)
-            }
-            if len(distinct) * 2 == len(args):
-                body = ", ".join(f"{k}: {v}" for k, v in batched(items, 2))
-                return f"{prefix}{{{body}}})"
-            items = [f"({k}, {v})" for k, v in batched(items, 2)]
+        items = self._call_args(args, False, tp.args)
+        # Only use a dict when Python cannot collapse authored pairs or compare symbolic keys.
+        distinct = {
+            key.expr.parts
+            for key in args[::2]
+            if isinstance(key.expr, LitDecl) and type(key.expr.value) in (int, str, bool)
+        }
+        if len(distinct) * 2 == len(args):
+            body = ", ".join(f"{k}: {v}" for k, v in batched(items, 2))
+            return f"{prefix}{{{body}}})"
+        items = [f"({k}, {v})" for k, v in batched(items, 2)]
         return f"{prefix}[{', '.join(items)}])"
 
     def _call_inner(  # noqa: C901, PLR0911, PLR0912

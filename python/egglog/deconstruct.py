@@ -18,7 +18,7 @@ from .runtime import *
 from .thunk import *
 
 if TYPE_CHECKING:
-    from .builtins import Bool, Map, MultiSet, PyObject, Set, String, UnstableFn, Vec, f64, i64
+    from .builtins import Bool, Map, PyObject, String, UnstableFn, f64, i64
 
 
 T = TypeVar("T", bound=BaseExpr)
@@ -79,12 +79,9 @@ def get_literal_value(x: object) -> object:
             fn, args = _deconstruct_call_decl(x.__egg_decls_thunk__, call)
             if not args:
                 return fn
-            if (
-                isinstance(call.callable, InitRef)
-                and x.__egg_decls__.get_callable_decl(call.callable).signature == "collection-of"
-            ):
+            if call.callable == InitRef(Ident.builtin("Map")):
                 # Rebuild the single Python argument without collapsing duplicate map keys.
-                return partial(fn, tuple(batched(args, 2)) if call.callable.ident == Ident.builtin("Map") else args)
+                return partial(fn, tuple(batched(args, 2)))
             return partial(fn, *args)
     return None
 
@@ -147,18 +144,6 @@ def get_callable_args(x: T, fn: None = ...) -> tuple[BaseExpr, ...] | None: ...
 
 
 @overload
-def get_callable_args(x: Vec[T], fn: type[Vec[T] | Vec]) -> tuple[T, ...] | None: ...
-
-
-@overload
-def get_callable_args(x: Set[T], fn: type[Set[T] | Set]) -> tuple[T, ...] | None: ...
-
-
-@overload
-def get_callable_args(x: MultiSet[T], fn: type[MultiSet[T] | MultiSet]) -> tuple[T, ...] | None: ...
-
-
-@overload
 def get_callable_args(x: Map[T, V], fn: type[Map[T, V] | Map]) -> tuple[T | V, ...] | None: ...
 
 
@@ -184,7 +169,7 @@ def get_callable_args(x: T, fn: Callable[[Unpack[TS]], T] | None = None) -> tupl
             if fn is None:
                 return cast("tuple[*TS]", args)
             # Compare functions and classes without considering bound type parameters, so that you can pass
-            # in a binding like Vec[i64] and match Vec[i64](...) or Vec(...) calls.
+            # in a binding like Vec[i64].of and match Vec[i64].of(...) or Vec.of(...) calls.
             if isinstance(cast("object", actual_fn), RuntimeFunction):
                 runtime_actual_fn = cast("RuntimeFunction", actual_fn)
                 if (

@@ -60,7 +60,9 @@ egraph.check(eq(expr1).to(expr2))
 
 ## Collections
 
-Pass an iterable to `Vec`, `Set`, or `MultiSet`. Use `.of(...)` for individual elements.
+`Vec(xs)` consumes a Python iterable. `Vec.of(a, b)` builds the Egglog call
+`(vec-of a b)` directly. Both produce the same expression, so the printer and
+`get_callable_fn` show `Vec.of` either way. The same rule applies to `Set` and `MultiSet`.
 Egglog infers the element type from expressions. Specify it for an empty collection
 or to convert Python values at runtime, as in `Vec[i64]([1, 2])`.
 For static type checking, pass expressions such as `i64(1)` and `i64(2)`.
@@ -68,6 +70,8 @@ For static type checking, pass expressions such as `i64(1)` and `i64(2)`.
 ```{code-cell} python
 xs = Vec([i64(1), i64(2)])
 assert xs == Vec.of(i64(1), i64(2))
+assert get_callable_fn(xs) == Vec.of
+assert get_callable_args(xs, Vec.of) == (i64(1), i64(2))
 assert Vec[i64]().value == ()
 assert Set([i64(1), i64(1)]).value == {i64(1)}
 assert MultiSet.of(i64(1), i64(1)).value == [i64(1), i64(1)]

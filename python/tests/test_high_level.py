@@ -1931,8 +1931,8 @@ def test_iterable_constructors(cls):
     items = [i64(2), i64(1), i64(2)]
     expr = cls(iter(items))
     assert expr == cls.of(*items)
-    assert get_callable_fn(expr) == cls
-    assert get_callable_args(expr, cls) == tuple(items)
+    assert get_callable_fn(expr) == cls.of
+    assert get_callable_args(expr, cls.of) == tuple(items)
     assert cls[i64](x for x in (2, 1, 2)) == cls[i64].of(2, 1, 2) == expr.of(2, 1, 2)
     assert cls[i64]() == cls[i64]([]) == cls[i64].of()
     inner = Vec(items)

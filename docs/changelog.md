@@ -7,6 +7,7 @@ _This project uses semantic versioning_
 - **Breaking change** for `Vec`, `Set`, and `MultiSet` constructors. Replace `Vec(a, b)` with `Vec([a, b])` or
   `Vec.of(a, b)`. For a single element, use `Vec([a])` or `Vec.of(a)`. Replace `Vec(*xs)` with `Vec(xs)`.
   Use explicit types for empty collections or plain Python values, as in `Vec[i64]()` or `Vec[i64]([1, 2])`.
+  Printed expressions and `get_callable_fn` now use `Vec.of`, `Set.of`, and `MultiSet.of`.
   Update partial applications in the same way, for example `UnstableFn(Vec[i64], [a, b])`.
 - Construct `Map` from a mapping, an iterable of key-value pairs, or keyword arguments.
   Extracted maps now use `Map(...)` instead of a chain of `.insert()` calls.

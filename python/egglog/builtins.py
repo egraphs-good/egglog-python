@@ -28,7 +28,7 @@ from .egraph import (
     method,
     set_current_ruleset,
 )
-from .runtime import RuntimeClass, RuntimeExpr, RuntimeFunction, resolve_type_annotation_mutate
+from .runtime import RuntimeExpr, RuntimeFunction, resolve_type_annotation_mutate
 from .thunk import Thunk
 
 if TYPE_CHECKING:
@@ -598,7 +598,8 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
     def value(self) -> set[T]:
         if get_callable_args(self, Set.empty) is not None:
             return set()
-        if (args := get_callable_args(self, Set[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, Set.of)
+        if args is not None:
             return set(args)
         raise ExprValueError(self, "Set(xs) or Set.empty()")
 
@@ -606,7 +607,8 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
 
     @method(preserve=True)
     def __iter__(self) -> Iterator[T]:
-        if (args := get_callable_args(self, Set[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, Set.of)
+        if args is not None:
             return iter(dict.fromkeys(args))
         return iter(self.value)
 
@@ -618,13 +620,13 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
-    @method(egg_fn="set-of")
-    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+    if TYPE_CHECKING:
 
-    @method(preserve=True)
+        def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
+    @method(egg_fn="set-of")
     @classmethod
-    def of(cls, *items: T) -> Set[T]:
-        return cls(items)
+    def of(cls, *items: T) -> Set[T]: ...
 
     @method(egg_fn="set-empty")
     @classmethod
@@ -673,7 +675,8 @@ class MultiSet(BuiltinExpr, Generic[T], egg_sort="MultiSet"):
     @method(preserve=True)  # type: ignore[prop-decorator]
     @property
     def value(self) -> list[T]:
-        if (args := get_callable_args(self, MultiSet[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, MultiSet.of)
+        if args is not None:
             return list(args)
         raise ExprValueError(self, "MultiSet")
 
@@ -691,13 +694,13 @@ class MultiSet(BuiltinExpr, Generic[T], egg_sort="MultiSet"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
-    @method(egg_fn="multiset-of")
-    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+    if TYPE_CHECKING:
 
-    @method(preserve=True)
+        def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
+    @method(egg_fn="multiset-of")
     @classmethod
-    def of(cls, *items: T) -> MultiSet[T]:
-        return cls(items)
+    def of(cls, *items: T) -> MultiSet[T]: ...
 
     @method(egg_fn="multiset-intersection")
     def __and__(self, other: MultiSet[T]) -> MultiSet[T]: ...
@@ -1146,7 +1149,8 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
     def value(self) -> tuple[T, ...]:
         if get_callable_args(self, Vec.empty) is not None:
             return ()
-        if (args := get_callable_args(self, Vec[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, Vec.of)
+        if args is not None:
             return args
         raise ExprValueError(self, "Vec(xs) or Vec.empty()")
 
@@ -1164,13 +1168,13 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
-    @method(egg_fn="vec-of")
-    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+    if TYPE_CHECKING:
 
-    @method(preserve=True)
+        def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
+    @method(egg_fn="vec-of")
     @classmethod
-    def of(cls, *items: T) -> Vec[T]:
-        return cls(items)
+    def of(cls, *items: T) -> Vec[T]: ...
 
     @method(egg_fn="vec-empty")
     @classmethod
@@ -1268,16 +1272,8 @@ class UnstableFn(BuiltinExpr, Generic[T, *TS], egg_sort="UnstableFn"):
     def __call__(self, *args: *TS) -> T: ...
 
 
-# Collection class methods retain the constructor type. Instance methods capture their receiver.
-converter(
-    MethodType,
-    UnstableFn,
-    lambda m: (
-        UnstableFn[*get_type_args()](m)  # type: ignore[operator, misc]
-        if isinstance(m.__self__, RuntimeClass)
-        else UnstableFn[*get_type_args()](m.__func__, m.__self__)  # type: ignore[operator, misc]
-    ),
-)
+# Method Type is for builtins like __getitem__
+converter(MethodType, UnstableFn, lambda m: UnstableFn[*get_type_args()](m.__func__, m.__self__))  # type: ignore[operator, misc]
 # Ignore PLW0108.
 converter(RuntimeFunction, UnstableFn, lambda rf: UnstableFn[*get_type_args()](rf))  # type: ignore[operator, misc]
 # converter(RuntimeClass, UnstableFn, lambda rc: UnstableFn[*get_type_args()](rc))  # type: ignore[operator, misc]

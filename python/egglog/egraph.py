@@ -527,10 +527,7 @@ def _generate_class_decls(  # noqa: C901,PLR0912
                 mutates = method_name in ALWAYS_MUTATES_SELF
                 reverse_args = False
         if preserve or method_name in ALWAYS_PRESERVED:
-            if isinstance(fn, classmethod):
-                cls_decl.preserved_class_methods[method_name] = fn.__func__
-            else:
-                cls_decl.preserved_methods[method_name] = fn
+            cls_decl.preserved_methods[method_name] = fn
             continue
         locals = frame.f_locals
         ref: ClassMethodRef | MethodRef | PropertyRef | InitRef
@@ -550,18 +547,9 @@ def _generate_class_decls(  # noqa: C901,PLR0912
             msg = f"{cls_ident}.{method_name} Add the @method(...) decorator above @classmethod or @property"
 
             raise ValueError(msg)  # noqa: TRY004
-        if (
-            builtin
-            and isinstance(ref, InitRef)
-            and (cls_ident, egg_fn)
-            in {
-                (Ident.builtin("Map"), "map-of"),
-                (Ident.builtin("Vec"), "vec-of"),
-                (Ident.builtin("Set"), "set-of"),
-                (Ident.builtin("MultiSet"), "multiset-of"),
-            }
-        ):
-            decls.set_function_decl(ref, FunctionDecl("collection-of", builtin=True, egg_name=egg_fn))
+        if ref == InitRef(Ident.builtin("Map")):
+            signature = FunctionSignature(return_type=decls.get_parameterized_class(cls_ident), var_arg_types=type_vars)
+            decls.set_function_decl(ref, FunctionDecl(signature, builtin=True, egg_name=egg_fn))
             continue
         special_function_name: SpecialFunctions | None = (
             "fn-partial" if egg_fn == "unstable-fn" else "fn-app" if egg_fn == "unstable-app" else None
@@ -682,9 +670,9 @@ def _fn_decl(  # noqa: C901, PLR0912
     if _last_param_variable(params):
         *params, var_arg_param = params
         # For now, we don't use the variable arg name
-        var_arg_type = resolve_type_annotation_mutate(decls, hints[var_arg_param.name])
+        var_arg_types = (resolve_type_annotation_mutate(decls, hints[var_arg_param.name]),)
     else:
-        var_arg_type = None
+        var_arg_types = ()
     arg_types = tuple(
         decls.get_parameterized_class(ref.ident)
         if i == 0 and isinstance(ref, MethodRef | PropertyRef)
@@ -729,7 +717,7 @@ def _fn_decl(  # noqa: C901, PLR0912
     has_body = _function_has_body(fn)
     signature_ = FunctionSignature(
         return_type=None if mutates_first_arg else return_type,
-        var_arg_type=var_arg_type,
+        var_arg_types=var_arg_types,
         arg_types=arg_types,
         arg_names=arg_names,
         arg_defaults=tuple(a.__egg_typed_expr__.expr if a is not None else None for a in arg_defaults),
@@ -2029,7 +2017,7 @@ class EGraph:
             assert isinstance(signature, FunctionSignature), (
                 f"Cannot freeze special callable {callable_ref} with signature {signature}"
             )
-            assert signature.var_arg_type is None, f"Frozen calls do not support var args: {callable_ref}"
+            assert not signature.var_arg_types, f"Frozen calls do not support var args: {callable_ref}"
 
             for row in fn.rows:
                 python_inputs = row.inputs[::-1] if signature.reverse_args else row.inputs

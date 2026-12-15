@@ -315,14 +315,14 @@ def test_frozen_egraph_str_grounding() -> None:
 @pytest.mark.parametrize(
     ("expr", "expected"),
     [
-        (Vec.of(i64(2), i64(1)), "Vec([i64(2), i64(1)])"),
-        (Set([i64(2), i64(1)]), "Set([i64(2), i64(1)])"),
-        (MultiSet([i64(1), i64(1)]), "MultiSet([i64(1), i64(1)])"),
+        (Vec.of(i64(2), i64(1)), "Vec.of(i64(2), i64(1))"),
+        (Set([i64(2), i64(1)]), "Set.of(i64(2), i64(1))"),
+        (MultiSet([i64(1), i64(1)]), "MultiSet.of(i64(1), i64(1))"),
         (Map({String("a"): i64(1)}), 'Map({String("a"): i64(1)})'),
         (Map([(i64(1), i64(2)), (i64(1), i64(3))]), "Map([(i64(1), i64(2)), (i64(1), i64(3))])"),
-        (Vec[i64](), "Vec[i64]()"),
-        (Set[i64](), "Set[i64]()"),
-        (MultiSet[i64](), "MultiSet[i64]()"),
+        (Vec[i64](), "Vec[i64].of()"),
+        (Set[i64](), "Set[i64].of()"),
+        (MultiSet[i64](), "MultiSet[i64].of()"),
         (Map[String, i64](), "Map[String, i64]()"),
     ],
 )
@@ -354,19 +354,19 @@ def test_callable_collection_round_trip():
 
 def test_frozen_egraph_str_let_vec_constructor() -> None:
     egraph = EGraph()
-    egraph.register(let("$x", Vec([A()])))
+    egraph.register(let("$x", Vec.of(A())))
     frozen = egraph.freeze()
     assert isinstance(frozen.decl, EGraphDecl)
-    assert str(frozen) == 'EGraph(let("$x", Vec([A()]))).freeze()'
+    assert str(frozen) == 'EGraph(let("$x", Vec.of(A()))).freeze()'
 
 
 def test_frozen_egraph_str_nested_vec_constructor() -> None:
     egraph = EGraph()
-    egraph.register(Wrapper(Box(Vec([A()]))))
+    egraph.register(Wrapper(Box(Vec.of(A()))))
     frozen = egraph.freeze()
     assert isinstance(frozen.decl, EGraphDecl)
     assert "Value(" not in str(frozen)
-    assert str(frozen) == "EGraph(Wrapper(Box(Vec([A()])))).freeze()"
+    assert str(frozen) == "EGraph(Wrapper(Box(Vec.of(A())))).freeze()"
 
 
 @pytest.mark.parametrize(
