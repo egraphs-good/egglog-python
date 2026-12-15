@@ -648,7 +648,7 @@ class EGraphState:
             ],
         )
 
-    def ruleset_to_egg(self, ident: Ident) -> None:  # noqa: C901
+    def ruleset_to_egg(self, ident: Ident, *, only: RewriteOrRuleDecl | None = None) -> None:  # noqa: C901
         """
         Registers a ruleset if it's not already registered.
         """
@@ -672,19 +672,19 @@ class EGraphState:
                     added_rules = self.rulesets[ident] = set()
                 else:
                     added_rules = self.rulesets[ident]
-                for rule in rules:
+                for rule in (only,) if only is not None else rules:
                     if rule in added_rules:
                         continue
                     commands = self.commands_to_egg(rule, ident)
                     self.run_program(*commands)
                     added_rules.add(rule)
             case CombinedRulesetDecl(rulesets):
-                if ident in self.rulesets:
-                    return
-                self.rulesets[ident] = set()
+                # Only the combination is immutable. A child may acquire more rules.
                 for ruleset in rulesets:
                     self.ruleset_to_egg(ruleset)
-                self.run_program(bindings.UnstableCombinedRuleset(span(), str(ident), list(map(str, rulesets))))
+                if ident not in self.rulesets:
+                    self.run_program(bindings.UnstableCombinedRuleset(span(), str(ident), list(map(str, rulesets))))
+                    self.rulesets[ident] = set()
 
     def commands_to_egg(  # noqa: C901, PLR0912
         self, cmd: CommandDecl, ruleset: Ident

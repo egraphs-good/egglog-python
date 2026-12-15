@@ -207,13 +207,30 @@ class Declarations:
         return self
 
     def update_other(self, other: Declarations) -> None:
-        """
-        Updates the other decl with these values in place.
-        """
+        """Merge named rulesets before publishing any declarations from this update."""
+        for ident, incoming in self._rulesets.items():
+            existing = other._rulesets.get(ident)
+            if isinstance(existing, RulesetDecl) and isinstance(incoming, RulesetDecl):
+                continue
+            if existing is not None and existing != incoming:
+                msg = f"Conflicting ruleset declaration for {ident}: {existing} vs {incoming}"
+                raise ValueError(msg)
         other._functions |= self._functions
         other._classes |= self._classes
         other._constants |= self._constants
-        other._rulesets |= self._rulesets
+        for ident, incoming in self._rulesets.items():
+            if isinstance(incoming, CombinedRulesetDecl):
+                other._rulesets[ident] = incoming
+                continue
+            # Copy rules together with the declarations they use. Sharing a live
+            # list can import a later rule without its functions or classes.
+            existing = other._rulesets.get(ident)
+            if existing is None:
+                other._rulesets[ident] = RulesetDecl(incoming.rules.copy())
+            elif existing is not incoming:
+                assert isinstance(existing, RulesetDecl)
+                seen = set(existing.rules)
+                existing.rules.extend(rule for rule in incoming.rules if rule not in seen)
 
     def get_callable_decl(self, ref: CallableRef) -> CallableDecl:  # noqa: PLR0911
         match ref:
