@@ -1266,7 +1266,11 @@ class EGraph:
         return self._run_schedule(limit_or_schedule)
 
     def _run_schedule(self, schedule: Schedule) -> RunReport:
-        self._add_decls(schedule)
+        self._state.ensure_open()
+        decls = schedule.__egg_decls__
+        self._state.add_declarations(replace(decls, _rulesets={}))
+        for ident, ruleset in decls._rulesets.items():
+            self._state.ruleset_to_egg(ident, ruleset)
         cmd = self._state.run_schedule_to_egg(schedule.schedule)
         (command_output,) = self._state.run_program(cmd)
         assert isinstance(command_output, bindings.RunScheduleOutput)
@@ -1735,8 +1739,7 @@ class EGraph:
 
     @property
     def __egg_decls__(self) -> Declarations:
-        # Values exported to another graph carry their types, never this graph's rules.
-        return replace(self._state.__egg_decls__, _rulesets={})
+        return self._state.__egg_decls__
 
     @_TRACER.start_as_current_span("register")
     def register(
@@ -1777,7 +1780,7 @@ class EGraph:
                     # earlier lets before installing a rule that might use them.
                     self._state.run_program(*pending)
                     pending.clear()
-                    self._state.ruleset_to_egg(cmd.ruleset.__egg_ident__, only=cmd.decl)
+                    self._state.ruleset_to_egg(cmd.ruleset.__egg_ident__, RulesetDecl([cmd.decl]))
                 else:
                     decl = ActionCommandDecl(cmd.action) if isinstance(cmd, Action) else cmd.decl
                     pending.extend(self._state.commands_to_egg(decl, Ident("")))
@@ -1810,7 +1813,7 @@ class EGraph:
 
     def _egg_fn_to_callables(self, egg_fn: str) -> list[ExprCallable]:
         return [
-            cast("ExprCallable", create_callable(self.__egg_decls__, ref))
+            cast("ExprCallable", create_callable(self._state.__egg_decls__, ref))
             for ref in self._state.egg_fn_to_callable_refs.get(egg_fn, ())
         ]
 
@@ -2315,9 +2318,8 @@ class UnstableCombinedRuleset(Schedule):
 
     def _create_egg_decls(self, *rulesets: Ruleset | UnstableCombinedRuleset) -> Declarations:
         combined = CombinedRulesetDecl(tuple(r.__egg_ident__ for r in rulesets))
-        decls = Declarations(_rulesets={self.__egg_ident__: combined})
-        decls.update(*rulesets)
-        return decls
+        # Declaration order is installation order. Children must precede their parent.
+        return Declarations.create(*rulesets, Declarations(_rulesets={self.__egg_ident__: combined}))
 
     def __or__(self, other: Ruleset | UnstableCombinedRuleset) -> UnstableCombinedRuleset:
         return unstable_combine_rulesets(self, other)
@@ -2340,9 +2342,6 @@ class RewriteOrRule:
 
     def __post_init__(self) -> None:
         if self.ruleset is not None:
-            # Keep just the destination name so registering one rule cannot install its siblings.
-            name = self.ruleset.__egg_ident__
-            self.__egg_decls__ = self.__egg_decls__ | Declarations(_rulesets={name: RulesetDecl([])})
             self.ruleset.append(self)
 
     def __str__(self) -> str:
