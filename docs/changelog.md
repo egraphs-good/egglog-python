@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Preserve Egglog classes when loading a `PyObject` containing an expression or a type such as `Vec[i64]` [#486](https://github.com/egraphs-good/egglog-python/pull/486).
 - Keep named rules in their own phase and pick up rules added to a combined schedule after its first run [#485](https://github.com/egraphs-good/egglog-python/pull/485).
 - Keep outer values distinct when an `UnstableFn` parameter reuses their name [#484](https://github.com/egraphs-good/egglog-python/pull/484).
 - Make `convert()` and mixed binary operators agree when a value matches multiple abstract base classes [#483](https://github.com/egraphs-good/egglog-python/pull/483).
