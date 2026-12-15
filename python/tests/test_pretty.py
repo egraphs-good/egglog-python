@@ -314,19 +314,19 @@ def test_frozen_egraph_str_grounding() -> None:
 
 def test_frozen_egraph_str_let_vec_constructor() -> None:
     egraph = EGraph()
-    egraph.register(let("$x", Vec(A())))
+    egraph.register(let("$x", Vec.of(A())))
     frozen = egraph.freeze()
     assert isinstance(frozen.decl, EGraphDecl)
-    assert str(frozen) == 'EGraph(let("$x", Vec(A()))).freeze()'
+    assert str(frozen) == 'EGraph(let("$x", Vec.of(A()))).freeze()'
 
 
 def test_frozen_egraph_str_nested_vec_constructor() -> None:
     egraph = EGraph()
-    egraph.register(Wrapper(Box(Vec(A()))))
+    egraph.register(Wrapper(Box(Vec.of(A()))))
     frozen = egraph.freeze()
     assert isinstance(frozen.decl, EGraphDecl)
     assert "Value(" not in str(frozen)
-    assert str(frozen) == "EGraph(Wrapper(Box(Vec(A())))).freeze()"
+    assert str(frozen) == "EGraph(Wrapper(Box(Vec.of(A())))).freeze()"
 
 
 @pytest.mark.parametrize(

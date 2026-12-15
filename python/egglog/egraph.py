@@ -3,13 +3,14 @@ from __future__ import annotations
 import contextlib
 import dis
 import inspect
+import itertools
 import pathlib
 import sys
 import tempfile
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import InitVar, dataclass, field, replace
-from functools import partial
+from functools import cached_property, partial
 from inspect import Parameter, currentframe, getmodule, signature
 from types import FrameType, FunctionType
 from typing import (
@@ -339,12 +340,12 @@ def function(*args, **kwargs) -> Any:
     # https://docs.python.org/3.14/howto/free-threading-python.html#frame-objects
     fn_locals = currentframe().f_back.f_locals  # type: ignore[union-attr]
 
-    # If we have any positional args, then we are calling it directly on a function
-    if args:
-        assert len(args) == 1
-        return _FunctionConstructor(fn_locals)(args[0])
-    # otherwise, we are passing some keyword args, so save those, and then return a partial
-    return _FunctionConstructor(fn_locals, **kwargs)
+    if not args:
+        return _FunctionConstructor(fn_locals, **kwargs)
+    if len(args) != 1 or kwargs or not callable(args[0]):
+        msg = "Use @function or @function(...) with keyword options"
+        raise TypeError(msg)
+    return _FunctionConstructor(fn_locals)(args[0])
 
 
 class _ExprMetaclass(type):
@@ -514,8 +515,8 @@ def _generate_class_decls(  # noqa: C901,PLR0912
     # Then register each of its methods
     for method_name, method in filtered_namespace:
         is_init = method_name == "__init__"
-        # Don't register the init methods for literals, since those don't use the type checking mechanisms
-        if is_init and cls_ident in LIT_IDENTS:
+        # Don't register the init methods for literals or collections, since those don't use the type checking mechanisms
+        if is_init and cls_ident in LIT_IDENTS | COLLECTION_IDENTS:
             continue
         match method:
             case _WrappedMethod(egg_fn, cost, merge, fn, preserve, mutates, unextractable, subsume, reverse_args):
@@ -665,10 +666,13 @@ def _fn_decl(  # noqa: C901, PLR0912
 
     if _last_param_variable(params):
         *params, var_arg_param = params
-        # For now, we don't use the variable arg name
-        var_arg_type = resolve_type_annotation_mutate(decls, hints[var_arg_param.name])
+        # Map.of takes alternating keys and values.
+        if isinstance(ref, ClassMethodRef) and ref == ClassMethodRef(Ident.builtin("Map"), "of"):
+            var_arg_types = decls.get_parameterized_class(ref.ident).args
+        else:
+            var_arg_types = (resolve_type_annotation_mutate(decls, hints[var_arg_param.name]),)
     else:
-        var_arg_type = None
+        var_arg_types = ()
     arg_types = tuple(
         decls.get_parameterized_class(ref.ident)
         if i == 0 and isinstance(ref, MethodRef | PropertyRef)
@@ -713,7 +717,7 @@ def _fn_decl(  # noqa: C901, PLR0912
     has_body = _function_has_body(fn)
     signature_ = FunctionSignature(
         return_type=None if mutates_first_arg else return_type,
-        var_arg_type=var_arg_type,
+        var_arg_types=var_arg_types,
         arg_types=arg_types,
         arg_names=arg_names,
         arg_defaults=tuple(a.__egg_typed_expr__.expr if a is not None else None for a in arg_defaults),
@@ -1266,7 +1270,11 @@ class EGraph:
         return self._run_schedule(limit_or_schedule)
 
     def _run_schedule(self, schedule: Schedule) -> RunReport:
-        self._add_decls(schedule)
+        self._state.ensure_open()
+        decls = schedule.__egg_decls__
+        self._state.add_declarations(replace(decls, _rulesets={}))
+        for ident, ruleset in decls._rulesets.items():
+            self._state.ruleset_to_egg(ident, ruleset)
         cmd = self._state.run_schedule_to_egg(schedule.schedule)
         (command_output,) = self._state.run_program(cmd)
         assert isinstance(command_output, bindings.RunScheduleOutput)
@@ -1318,9 +1326,20 @@ class EGraph:
         expr: BASE_EXPR,
         /,
         include_cost: Literal[False] = False,
-        cost_model: TreeCostModel | DagCostModel | None = None,
+        cost_model: TreeCostModel[Any] | DagCostModel[Any] | None = None,
         *,
-        extractor: ExtractionMode = "tree",
+        extractor: Literal["tree"] = "tree",
+    ) -> BASE_EXPR: ...
+
+    @overload
+    def extract(
+        self,
+        expr: BASE_EXPR,
+        /,
+        include_cost: Literal[False] = False,
+        cost_model: DagCostModel[Any] | None = None,
+        *,
+        extractor: ExtractionMode,
     ) -> BASE_EXPR: ...
 
     @overload
@@ -1342,7 +1361,7 @@ class EGraph:
         include_cost: Literal[True],
         cost_model: TreeCostModel[COST],
         *,
-        extractor: ExtractionMode = "tree",
+        extractor: Literal["tree"] = "tree",
     ) -> tuple[BASE_EXPR, COST]: ...
 
     @overload
@@ -1466,7 +1485,8 @@ class EGraph:
             try:
                 outputs = self._state.run_program(cmd)
             except BaseException as e:
-                e.add_note("while extracting: " + ", ".join(map(str, runtime_exprs)))
+                with contextlib.suppress(Exception):  # Formatting a Python object can itself raise.
+                    e.add_note("while extracting: " + ", ".join(map(str, runtime_exprs)))
                 raise
             if len(outputs) != 1 or not isinstance(outputs[0], bindings.UserDefinedOutput):
                 msg = "multi-extract returned unexpected command outputs"
@@ -1549,7 +1569,8 @@ class EGraph:
         try:
             return self._state.run_program(cmd)[0]
         except BaseException as e:
-            e.add_note("while extracting: " + str(expr))
+            with contextlib.suppress(Exception):  # Formatting a Python object can itself raise.
+                e.add_note("while extracting: " + str(expr))
             raise
 
     @_TRACER.start_as_current_span("push")
@@ -1748,7 +1769,9 @@ class EGraph:
         Registers any number of rewrites or rules.
         """
         if isinstance(command_or_generator, FunctionType):
-            assert not command_likes
+            if command_likes:
+                msg = "Register a rule generator separately from other commands"
+                raise TypeError(msg)
             current_frame = inspect.currentframe()
             assert current_frame
             original_frame = current_frame.f_back
@@ -1769,23 +1792,20 @@ class EGraph:
             for name in (cmd.action.name,)
         )
         try:
-            egg_cmds = [egg_cmd for cmd in cmds for egg_cmd in self._commands_to_egg(cmd)]
+            pending: list[bindings._Command] = []
+            for cmd in cmds:
+                if isinstance(cmd, RewriteOrRule) and cmd.ruleset is not None:
+                    # Named rules share the schedule's registration cache. Apply any
+                    # earlier lets before installing a rule that might use them.
+                    self._state.run_program(*pending)
+                    pending.clear()
+                    self._state.ruleset_to_egg(cmd.ruleset.__egg_ident__, RulesetDecl([cmd.decl]))
+                else:
+                    decl = ActionCommandDecl(cmd.action) if isinstance(cmd, Action) else cmd.decl
+                    pending.extend(self._state.commands_to_egg(decl, Ident("")))
         finally:
             self._state.pending_let_names = previous_pending_let_names
-        self._state.run_program(*egg_cmds)
-
-    def _commands_to_egg(self, cmd: Command) -> list[bindings._Command]:
-        ruleset_ident = Ident("")
-        cmd_decl: CommandDecl
-        match cmd:
-            case RewriteOrRule(_, cmd_decl, ruleset):
-                if ruleset:
-                    ruleset_ident = ruleset.__egg_ident__
-            case Action(_, action):
-                cmd_decl = ActionCommandDecl(action)
-            case _:
-                assert_never(cmd)
-        return self._state.commands_to_egg(cmd_decl, ruleset_ident)
+        self._state.run_program(*pending)
 
     def function_size(self, fn: ExprCallable) -> int:
         """
@@ -1858,7 +1878,9 @@ class EGraph:
         """
         runtime_expr = to_runtime_expr(expr)
         typed_expr = runtime_expr.__egg_typed_expr__
-        assert isinstance(typed_expr.expr, CallDecl | GetCostDecl)
+        if not isinstance(typed_expr.expr, CallDecl | GetCostDecl):
+            msg = "lookup_function_value expects a function call or cost lookup"
+            raise TypeError(msg)
         callback_values = self._cost_callback_values
         in_cost_model_callback = callback_values is not None
         if in_cost_model_callback:
@@ -2008,7 +2030,7 @@ class EGraph:
             assert isinstance(signature, FunctionSignature), (
                 f"Cannot freeze special callable {callable_ref} with signature {signature}"
             )
-            assert signature.var_arg_type is None, f"Frozen calls do not support var args: {callable_ref}"
+            assert not signature.var_arg_types, f"Frozen calls do not support var args: {callable_ref}"
 
             for row in fn.rows:
                 python_inputs = row.inputs[::-1] if signature.reverse_args else row.inputs
@@ -2162,7 +2184,8 @@ def ruleset(
     """
     Creates a ruleset with the following rules.
 
-    If no name is provided, try using the name of the funciton.
+    A function supplies its name by default. Anonymous rulesets get a fresh name.
+    Rulesets with the same explicit name in a module contribute to the same group.
     """
     module: str | None
     if isinstance(rule_or_generator, FunctionType):
@@ -2173,6 +2196,9 @@ def ruleset(
     r = Ruleset(Ident(name, module if name else None) if name is not None else None)
     if rule_or_generator is not None:
         r.register(rule_or_generator, *rules, _increase_frame=True)
+    elif rules:
+        msg = "Pass rules directly to ruleset without a leading None"
+        raise TypeError(msg)
     return r
 
 
@@ -2219,6 +2245,8 @@ class Ruleset(Schedule):
     """
     A collection of rules, which can be run as a schedule.
     """
+
+    _next_generated_ident: ClassVar[Iterator[int]] = itertools.count()
 
     __egg_decls_thunk__: Callable[[], Declarations] = field(init=False)
     schedule: RunDecl = field(init=False)
@@ -2269,7 +2297,9 @@ class Ruleset(Schedule):
             for r in rules:
                 self.append(r)
         else:
-            assert not rules
+            if rules:
+                msg = "Register a rule generator separately from other rules"
+                raise TypeError(msg)
             current_frame = inspect.currentframe()
             assert current_frame
             original_frame = current_frame.f_back
@@ -2288,42 +2318,34 @@ class Ruleset(Schedule):
     def __or__(self, other: Ruleset | UnstableCombinedRuleset) -> UnstableCombinedRuleset:
         return unstable_combine_rulesets(self, other)
 
-    # Create a unique name if we didn't pass one from the user
-    @property
+    # An e-graph can retain this name after Python reuses the ruleset object's address.
+    @cached_property
     def __egg_ident__(self) -> Ident:
-        return self.ident or Ident(f"ruleset_{id(self)}")
+        return self.ident or Ident(f"ruleset_{next(self._next_generated_ident)}")
 
 
 @dataclass
 class UnstableCombinedRuleset(Schedule):
-    _next_generated_ident: ClassVar[int] = 0
+    _next_generated_ident: ClassVar[Iterator[int]] = itertools.count()
 
     __egg_decls_thunk__: Callable[[], Declarations] = field(init=False)
     schedule: RunDecl = field(init=False)
     ident: Ident | None
-    _generated_ident: Ident | None = field(default=None, init=False, repr=False)
     rulesets: InitVar[list[Ruleset | UnstableCombinedRuleset]]
 
     def __post_init__(self, rulesets: list[Ruleset | UnstableCombinedRuleset]) -> None:
-        if self.ident is None:
-            self._generated_ident = Ident(f"_combined_ruleset_{UnstableCombinedRuleset._next_generated_ident}")
-            UnstableCombinedRuleset._next_generated_ident += 1
         self.schedule = RunDecl(self.__egg_ident__, ())
-        # Don't use thunk so that this is re-evaluated each time its requsted, so that additions inside will
-        # be added after its been evaluated once.
+        # A child can gain rules after the first run.
         self.__egg_decls_thunk__ = partial(self._create_egg_decls, *rulesets)
 
-    @property
+    @cached_property
     def __egg_ident__(self) -> Ident:
-        if self.ident:
-            return self.ident
-        assert self._generated_ident is not None
-        return self._generated_ident
+        return self.ident or Ident(f"_combined_ruleset_{next(self._next_generated_ident)}")
 
     def _create_egg_decls(self, *rulesets: Ruleset | UnstableCombinedRuleset) -> Declarations:
-        decls = Declarations.create(*rulesets)
-        decls._rulesets[self.__egg_ident__] = CombinedRulesetDecl(tuple(r.__egg_ident__ for r in rulesets))
-        return decls
+        combined = CombinedRulesetDecl(tuple(r.__egg_ident__ for r in rulesets))
+        # Declaration order is installation order. Children must precede their parent.
+        return Declarations.create(*rulesets, Declarations(_rulesets={self.__egg_ident__: combined}))
 
     def __or__(self, other: Ruleset | UnstableCombinedRuleset) -> UnstableCombinedRuleset:
         return unstable_combine_rulesets(self, other)
@@ -2343,6 +2365,10 @@ class RewriteOrRule:
     __egg_decls__: Declarations
     decl: RewriteOrRuleDecl
     ruleset: Ruleset | None = None
+
+    def __post_init__(self) -> None:
+        if self.ruleset is not None:
+            self.ruleset.append(self)
 
     def __str__(self) -> str:
         return pretty_decl(self.__egg_decls__, self.decl)
@@ -2401,12 +2427,12 @@ class Action:
 # if the arguments are the same type of expression
 
 
-def rewrite(lhs: EXPR, ruleset: None = None, *, subsume: bool = False) -> _RewriteBuilder[EXPR]:
+def rewrite(lhs: EXPR, ruleset: Ruleset | None = None, *, subsume: bool = False) -> _RewriteBuilder[EXPR]:
     """Rewrite the given expression to a new expression."""
     return _RewriteBuilder(lhs, ruleset, subsume)
 
 
-def birewrite(lhs: EXPR, ruleset: None = None) -> _BirewriteBuilder[EXPR]:
+def birewrite(lhs: EXPR, ruleset: Ruleset | None = None) -> _BirewriteBuilder[EXPR]:
     """Rewrite the given expression to a new expression and vice versa."""
     return _BirewriteBuilder(lhs, ruleset)
 
@@ -2426,6 +2452,13 @@ def panic(message: str) -> Action:
     return Action(Declarations(), PanicDecl(message))
 
 
+def _require_call(expr: TypedExprDecl, operation: str) -> CallDecl:
+    if not isinstance(expr.expr, CallDecl):
+        msg = f"{operation} requires a function call"
+        raise TypeError(msg)
+    return expr.expr
+
+
 def set_cost(expr: BaseExpr, cost: i64Like) -> Action:
     """Set the cost of the given expression."""
     from .builtins import i64  # noqa: PLC0415
@@ -2434,8 +2467,7 @@ def set_cost(expr: BaseExpr, cost: i64Like) -> Action:
     cost_runtime = to_runtime_expr(convert(cost, i64))
     typed_expr_decl = expr_runtime.__egg_typed_expr__
     cost_decl = cost_runtime.__egg_typed_expr__.expr
-    expr_decl = typed_expr_decl.expr
-    assert isinstance(expr_decl, CallDecl), "Can only set cost of calls, not literals or vars"
+    expr_decl = _require_call(typed_expr_decl, "set_cost")
     if isinstance(cost_decl, LitDecl) and isinstance(cost_decl.value, int) and cost_decl.value < 0:
         msg = "Dynamic extraction costs must be nonnegative"
         raise ValueError(msg)
@@ -2460,8 +2492,7 @@ def delete(expr: BaseExpr) -> Action:
     """Create a delete expression."""
     runtime_expr = to_runtime_expr(expr)
     typed_expr = runtime_expr.__egg_typed_expr__
-    call_decl = typed_expr.expr
-    assert isinstance(call_decl, CallDecl), "Can only delete calls, not literals or vars"
+    call_decl = _require_call(typed_expr, "delete")
     return Action(runtime_expr.__egg_decls__, ChangeDecl(typed_expr.tp, call_decl, "delete"))
 
 
@@ -2469,8 +2500,7 @@ def subsume(expr: Expr) -> Action:
     """Subsume an expression so it cannot be matched against or extracted"""
     runtime_expr = to_runtime_expr(expr)
     typed_expr = runtime_expr.__egg_typed_expr__
-    call_decl = typed_expr.expr
-    assert isinstance(call_decl, CallDecl), "Can only subsume calls, not literals or vars"
+    call_decl = _require_call(typed_expr, "subsume")
     return Action(runtime_expr.__egg_decls__, ChangeDecl(typed_expr.tp, call_decl, "subsume"))
 
 
@@ -2491,7 +2521,7 @@ def set_(lhs: BASE_EXPR) -> _SetBuilder[BASE_EXPR]:
 
 def rule(
     *facts: FactLike,
-    ruleset: None = None,
+    ruleset: Ruleset | None = None,
     name: str | None = None,
     eval_mode: RuleEvalMode = "seminaive",
     no_decomp: bool = False,
@@ -2536,8 +2566,8 @@ class _RewriteBuilder(Generic[EXPR]):
         lhs = to_runtime_expr(self.lhs)
         facts = _fact_likes(conditions)
         rhs = convert_to_same_type(rhs, lhs)
-        rule = RewriteOrRule(
-            Declarations.create(lhs, rhs, *facts, self.ruleset),
+        return RewriteOrRule(
+            Declarations.create(lhs, rhs, *facts),
             RewriteDecl(
                 lhs.__egg_typed_expr__.tp,
                 lhs.__egg_typed_expr__.expr,
@@ -2545,10 +2575,8 @@ class _RewriteBuilder(Generic[EXPR]):
                 tuple(f.fact for f in facts),
                 self.subsume,
             ),
+            self.ruleset,
         )
-        if self.ruleset:
-            self.ruleset.append(rule)
-        return rule
 
     def __str__(self) -> str:
         lhs = to_runtime_expr(self.lhs)
@@ -2564,18 +2592,16 @@ class _BirewriteBuilder(Generic[EXPR]):
         lhs = to_runtime_expr(self.lhs)
         facts = _fact_likes(conditions)
         rhs = convert_to_same_type(rhs, lhs)
-        rule = RewriteOrRule(
-            Declarations.create(lhs, rhs, *facts, self.ruleset),
+        return RewriteOrRule(
+            Declarations.create(lhs, rhs, *facts),
             BiRewriteDecl(
                 lhs.__egg_typed_expr__.tp,
                 lhs.__egg_typed_expr__.expr,
                 rhs.__egg_typed_expr__.expr,
                 tuple(f.fact for f in facts),
             ),
+            self.ruleset,
         )
-        if self.ruleset:
-            self.ruleset.append(rule)
-        return rule
 
     def __str__(self) -> str:
         lhs = to_runtime_expr(self.lhs)
@@ -2635,8 +2661,7 @@ class _SetBuilder(Generic[BASE_EXPR]):
     def to(self, rhs: BASE_EXPR) -> Action:
         lhs = to_runtime_expr(self.lhs)
         rhs = convert_to_same_type(rhs, lhs)
-        lhs_expr = lhs.__egg_typed_expr__.expr
-        assert isinstance(lhs_expr, CallDecl), "Can only set function calls"
+        lhs_expr = _require_call(lhs.__egg_typed_expr__, "set_")
         return Action(
             Declarations.create(lhs, rhs),
             SetDecl(lhs.__egg_typed_expr__.tp, lhs_expr, rhs.__egg_typed_expr__.expr),
@@ -2680,8 +2705,8 @@ class _RuleBuilder:
 
     def then(self, *actions: ActionLike) -> RewriteOrRule:
         actions = _action_likes(actions)
-        rule = RewriteOrRule(
-            Declarations.create(self.ruleset, *actions, *self.facts),
+        return RewriteOrRule(
+            Declarations.create(*actions, *self.facts),
             RuleDecl(
                 tuple(a.action for a in actions),
                 tuple(f.fact for f in self.facts),
@@ -2689,10 +2714,8 @@ class _RuleBuilder:
                 self.eval_mode,
                 self.no_decomp,
             ),
+            self.ruleset,
         )
-        if self.ruleset:
-            self.ruleset.append(rule)
-        return rule
 
     def __str__(self) -> str:
         # TODO: Figure out how to stringify rulebuilder that preserves statements
@@ -2896,10 +2919,7 @@ def get_cost(expr: BaseExpr) -> i64:
     Return a lookup of the cost of an expression. If not set, won't match.
     """
     runtime_expr = to_runtime_expr(expr)
-    expr_decl = runtime_expr.__egg_typed_expr__.expr
-    if not isinstance(expr_decl, CallDecl):
-        msg = "Can only get cost of function calls, not literals or variables"
-        raise TypeError(msg)
+    expr_decl = _require_call(runtime_expr.__egg_typed_expr__, "get_cost")
     return cast(
         "i64",
         RuntimeExpr.__from_values__(

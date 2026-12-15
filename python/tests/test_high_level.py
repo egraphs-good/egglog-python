@@ -7,12 +7,12 @@ import os
 import pathlib
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, MutableSequence, Sequence
 from copy import copy
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
-from typing import ClassVar, TypeAlias, TypeVar, cast
+from typing import ClassVar, Protocol, TypeAlias, TypeVar, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -78,6 +78,25 @@ def test_per_egraph_configuration() -> None:
     egraph.set_no_decomp(False)
     assert egraph.num_threads() == 1
     assert not egraph.no_decomp()
+
+
+def test_cold_multiset_callable_annotation() -> None:
+    # MultiSet.map resolves a Callable while the enclosing UnstableFn is still being declared.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from egglog import MultiSet, UnstableFn, function, i64
+
+@function
+def hold(fn: UnstableFn[MultiSet[i64], i64]) -> i64: ...
+
+hold(lambda x: MultiSet([x]))
+""",
+        ],
+        check=True,
+    )
 
 
 def test_class_variables_without_future_annotations() -> None:
@@ -1170,6 +1189,66 @@ def test_integer_run_accepts_a_combined_ruleset() -> None:
     egraph.check(copied(i64(1)))
 
 
+def test_named_rules_wait_for_their_phase() -> None:
+    phase = ruleset(name="simplify")
+    ready = relation("ready")
+    a, b = constant("a", A), constant("b", A)
+    graph = EGraph(a, b, save_egglog_string=True)
+    graph.register(
+        rule(ruleset=phase, name="mark_ready").then(ready()),
+        rewrite(a, ruleset=phase).to(A()),
+        birewrite(b, ruleset=phase).to(A()),
+    )
+    graph.run(1)
+    graph.check_fail(ready())
+    graph.check_fail(eq(a).to(A()))
+    graph.check_fail(eq(b).to(A()))
+
+    # The rules were registered directly. Running the group by name is enough.
+    graph.run(ruleset(name="simplify"))
+    graph.check(ready(), eq(a).to(A()), eq(b).to(A()))
+    graph.run(phase)  # Installing mark_ready twice would fail.
+    egg_bindings.EGraph().parse_and_run_program(graph.as_egglog_string)
+
+
+def test_two_contributors_to_the_same_named_ruleset() -> None:
+    left = relation("left")
+    right = relation("right")
+    one = ruleset(rule().then(left()), name="parts")
+    two = ruleset(rule().then(right()), name="parts")
+    graph = EGraph()
+    graph.run(one + two)
+    graph.check(left(), right())
+
+
+def test_combined_ruleset_name_cannot_change_meaning() -> None:
+    first = ruleset(name="first")
+    second = ruleset(name="second")
+    graph = EGraph()
+    graph.run(unstable_combine_rulesets(first, second, name="both"))
+    with pytest.raises(ValueError, match="both"):
+        graph.run(unstable_combine_rulesets(first, name="both"))
+
+
+def test_combined_schedule_picks_up_new_rules() -> None:
+    simplify = ruleset()
+    step = simplify | ruleset()
+    hit = relation("hit")
+    graph = EGraph(save_egglog_string=True)
+    graph.run(step)
+    # A later import can extend an existing schedule, as in array_api_loopnest.
+    simplify.append(rule().then(hit()))
+    graph.push()
+    graph.run(step)
+    graph.check(hit())
+    graph.pop()
+    graph.check_fail(hit())
+
+    graph.run(step)
+    graph.check(hit())
+    egg_bindings.EGraph().parse_and_run_program(graph.as_egglog_string)
+
+
 def test_higher_order_builtin_callback_materializes_parameterized_builtin_dummy_args() -> None:
     input_map = Map[i64, Maybe[f64]].empty().insert(i64(1), Maybe[f64].some(f64(2.5)))
     initial: Map[i64, f64] = Map[i64, f64].empty()
@@ -1197,7 +1276,7 @@ def test_map_fold_generic_negation_callback_is_concretized() -> None:
 
 def test_map_and_set_length_primitives() -> None:
     check_eq(Map[i64, f64].empty().insert(i64(1), f64(2.0)).insert(i64(2), f64(3.0)).length(), i64(2))
-    check_eq(Set(i64(1), i64(2)).length(), i64(2))
+    check_eq(Set([i64(1), i64(2)]).length(), i64(2))
 
 
 def test_unnamed_lambda_returning_builtin_is_eager() -> None:
@@ -1508,12 +1587,12 @@ def test_relation():
 
 def test_variable_args():
     egraph = EGraph()
-    egraph.check(Set(i64(1), i64(2)).contains(i64(1)))
+    egraph.check(Set([i64(1), i64(2)]).contains(i64(1)))
 
 
 def test_generic_sort():
     egraph = EGraph()
-    egraph.check(Set(i64(1), i64(2)).contains(i64(1)))
+    egraph.check(Set([i64(1), i64(2)]).contains(i64(1)))
 
 
 def test_keyword_args():
@@ -1561,7 +1640,22 @@ def test_default_args():
     assert str(foo(i64(1), i64(1))) == "foo(1)"
 
 
+def test_union_preserves_sort_arguments() -> None:
+    display = repr(Vec[i64] | Vec[String])
+    assert "Vec[i64]" in display
+    assert "Vec[String]" in display
+
+
 class TestPyObject:
+    def test_expression_round_trip_preserves_vec_methods(self) -> None:
+        assert PyObject(i64(3)).value == i64(3)
+        assert Vec[i64].empty().value == ()
+
+    def test_parameterized_sort_round_trip(self) -> None:
+        vec = PyObject(Vec[i64]).value
+        assert vec == Vec[i64]
+        assert vec.empty().value == ()
+
     def test_from_string(self):
         assert EGraph().extract(PyObject.from_string("foo")).value == "foo"
 
@@ -1576,6 +1670,18 @@ class TestPyObject:
 
     def test_eval(self):
         assert EGraph().extract(py_eval("x + y", {"x": 10, "y": 20}, {})).value == 30
+
+    def test_extract_error_survives_broken_repr(self) -> None:
+        class Unprintable:
+            def __repr__(self) -> str:
+                msg = "cannot format"
+                raise ValueError(msg)
+
+        expr = py_eval("1 / 0", {"x": Unprintable()})
+        with pytest.raises(ZeroDivisionError):
+            EGraph().extract(expr)
+        with pytest.raises(ZeroDivisionError):
+            EGraph().extract_multiple([expr], 1)
 
     @pytest.mark.xfail(reason="cant pickle locals")
     def test_eval_local(self):
@@ -1825,6 +1931,56 @@ def test_upcast_self_lower_cost():
     assert expr_parts(r) == expr_parts(NDArray.from_int(Int("x")) + NDArray("y"))
 
 
+def test_literal_constructors_preserve_the_requested_sort() -> None:
+    assert type(f64(2).value) is float
+    assert EGraph().extract(f64(2) / 4).value == 0.5
+    assert i64(value=3).value == 3
+    assert PyObject(value="hello").value == "hello"
+    with pytest.raises(TypeError):
+        i64(1, value=2)  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("constructor", "args"),
+    [(i64, (True,)), (Bool, (1,)), (String, (1,)), (f64, (False,)), (i64, (1, 2)), (PyObject, (1, 2)), (Unit, (1,))],
+)
+def test_invalid_literal(constructor, args):
+    with pytest.raises(TypeError):
+        constructor(*args)
+
+
+def test_i64_bounds() -> None:
+    for n in (-(2**63), 2**63 - 1):
+        assert i64(n).value == n
+    for n in (-(2**63) - 1, 2**63, 1 << 16000):
+        with pytest.raises(OverflowError):
+            i64(n)
+
+
+@pytest.mark.parametrize("cls", [Vec, Set, MultiSet])
+def test_iterable_constructors(cls):
+    items = [i64(2), i64(1)]
+    assert cls(iter(items)) == cls.of(*items)
+    assert cls[i64]() == cls[i64].of()
+    empty = EGraph().extract(cls[i64]())
+    assert eval(str(empty)) == empty
+    assert UnstableFn(cls[i64], items).value() == cls[i64].of(*items)
+
+
+def test_map_constructor():
+    k, v = String("x"), i64(1)
+    m = Map({k: v})
+    expected: Map[String, i64] = Map.of(k, v)
+    assert m == expected
+    with pytest.raises(ExprValueError):
+        _ = m.value
+    extracted = EGraph().extract(m)
+    assert extracted == Map[String, i64].empty().insert(k, v)
+    assert extracted.value == {k: v}
+    with pytest.raises(TypeError, match="alternating"):
+        Map[String, i64].of(k)
+
+
 class TestEval:
     def test_string(self):
         assert String("hi").value == "hi"
@@ -1860,14 +2016,14 @@ class TestEval:
 
     def test_set(self):
         assert EGraph().extract(Set[i64].empty()).value == set()
-        s = Set(i64(1), i64(2))
+        s = Set([i64(1), i64(2)])
         assert s.value == {i64(1), i64(2)}
 
         assert set(s) == {i64(1), i64(2)}
         assert len(s) == 2
         assert i64(1) in s
         assert i64(3) not in s
-        assert list(Set(i64(1), i64(1))) == [i64(1)]
+        assert list(Set([i64(1), i64(1)])) == [i64(1)]
 
     def test_rational(self):
         assert Rational(1, 2).value == Fraction(1, 2)
@@ -1876,7 +2032,7 @@ class TestEval:
 
     def test_vec(self):
         assert Vec[i64].empty().value == ()
-        s = Vec(i64(1), i64(2))
+        s = Vec([i64(1), i64(2)])
         assert s.value == (i64(1), i64(2))
 
         assert list(s) == [i64(1), i64(2)]
@@ -1907,7 +2063,7 @@ class TestEval:
         assert 'Map[Map[String, BigRat], f64].empty().insert(String("x")' not in str(extracted)
 
     def test_multiset(self):
-        assert list(MultiSet(i64(1), i64(1))) == [i64(1), i64(1)]
+        assert list(MultiSet([i64(1), i64(1)])) == [i64(1), i64(1)]
 
     def test_unstable_fn(self):
         class Math(Expr):
@@ -2442,7 +2598,7 @@ class TestCallableValidation:
             return value.length()
 
         with pytest.raises(ValueError, match="Builtin callables cannot have a body"):
-            f(Vec(i64(1)))
+            f(Vec([i64(1)]))
         assert body_calls == 0
 
     def test_generic_builtin_cannot_use_explicit_ruleset(self):
@@ -2452,7 +2608,7 @@ class TestCallableValidation:
         def f(value: Vec[_BuiltinExprT]) -> i64: ...
 
         with pytest.raises(ValueError, match="Builtin callables cannot use an explicit ruleset"):
-            f(Vec(i64(1)))
+            f(Vec([i64(1)]))
 
     def test_primitive_body_cannot_use_merge(self):
         @function(merge=lambda old, new: old)
@@ -2566,7 +2722,7 @@ def test_vec_like_conversion():
     @function
     def my_fn(xs: VecLike[i64, i64Like]) -> Unit: ...
 
-    assert expr_parts(my_fn((1, 2))) == expr_parts(my_fn(Vec(i64(1), i64(2))))
+    assert expr_parts(my_fn((1, 2))) == expr_parts(my_fn(Vec([i64(1), i64(2)])))
     assert expr_parts(my_fn([])) == expr_parts(my_fn(Vec[i64].empty()))
 
 
@@ -2574,7 +2730,7 @@ def test_set_like_conversion():
     @function
     def my_fn(xs: SetLike[i64, i64Like]) -> Unit: ...
 
-    assert expr_parts(my_fn({1, 2})) == expr_parts(my_fn(Set(i64(1), i64(2))))
+    assert expr_parts(my_fn({1, 2})) == expr_parts(my_fn(Set([i64(1), i64(2)])))
     assert expr_parts(my_fn(set())) == expr_parts(my_fn(Set[i64].empty()))
 
 
@@ -3236,6 +3392,55 @@ def test_dynamic_cost_rejects_an_incompatible_overload_without_recording_it() ->
     assert not egraph.has_custom_cost(Rational.__add__)
 
 
+def test_generator_cannot_hide_other_rules() -> None:
+    def generate():
+        yield rule().then(relation("first")())
+
+    extra = rule().then(relation("second")())
+    with pytest.raises(TypeError, match="generator"):
+        EGraph().register(generate, extra)
+    with pytest.raises(TypeError, match="generator"):
+        ruleset(generate, extra)
+    with pytest.raises(TypeError):
+        ruleset(None, extra)
+
+
+def test_function_parameters_do_not_collide_with_runtime_keywords() -> None:
+    @function
+    def f(self: i64, _egg_function_types: i64) -> i64: ...
+
+    assert f(self=i64(1), _egg_function_types=i64(2)) == f(i64(1), i64(2))
+
+
+def test_function_application_rejects_extra_arguments() -> None:
+    @function
+    def double(x: i64) -> i64:
+        return x + x
+
+    with pytest.raises(TypeError):
+        function(double, double)  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        function(double, cost=1)  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        convert(partial(double, x=i64(1)), UnstableFn[i64])
+    with pytest.raises(TypeError):
+        UnstableFn(double, x=i64(1))  # type: ignore[call-overload]
+    fn = UnstableFn(double)
+    with pytest.raises(TypeError):
+        fn(_0=i64(1))  # type: ignore[call-arg]
+
+
+def test_actions_require_function_calls() -> None:
+    with pytest.raises(TypeError, match="set_cost"):
+        set_cost(i64(1), 3)
+    with pytest.raises(TypeError, match="delete"):
+        delete(i64(1))
+    with pytest.raises(TypeError, match="subsume"):
+        subsume(var("x", A))
+    with pytest.raises(TypeError, match="set_"):
+        set_(i64(1)).to(i64(2))
+
+
 def test_dynamic_cost_rejects_a_negative_literal() -> None:
     class Costed(Expr):
         def __init__(self, value: i64Like) -> None: ...
@@ -3629,10 +3834,10 @@ class TestCustomExtract:
             pytest.param(BigInt(10), id="BigInt"),
             pytest.param(BigRat(1, 2), id="BigRat"),
             pytest.param(PyObject("hi"), id="PyObject"),
-            pytest.param(Vec(i64(1), i64(2)), id="Vec"),
-            pytest.param(Set(i64(1), i64(2)), id="Set"),
+            pytest.param(Vec([i64(1), i64(2)]), id="Vec"),
+            pytest.param(Set([i64(1), i64(2)]), id="Set"),
             pytest.param(Map[i64, String].empty().insert(i64(1), String("hi")), id="Map"),
-            pytest.param(MultiSet(i64(1), i64(1)), id="MultiSet"),
+            pytest.param(MultiSet([i64(1), i64(1)]), id="MultiSet"),
             pytest.param(Pair(i64(1), String("hi")), id="Pair"),
             pytest.param(Maybe[i64].some(i64(1)), id="Maybe some"),
             pytest.param(Maybe[i64].none(), id="Maybe none"),
@@ -3674,7 +3879,7 @@ class TestCustomExtract:
         # cost = 2
         x = i64(10)
         # cost = 3 + 2 = 5
-        xs = Vec(x)
+        xs = Vec([x])
         # cost = 100
         res = E()
         # cost = 1 + 5  = 6
@@ -3718,7 +3923,7 @@ class TestCustomExtract:
         assert list(cast("Map[i64, String]", extracted).value.items()) == list(map_expr.value.items())
 
     def test_vec_container_children_costs_match_python_iteration_order(self):
-        expr = Vec(i64(2), i64(1), i64(3))
+        expr = Vec([i64(2), i64(1), i64(3)])
         extracted, _seen_expr, seen_children_costs = self._capture_container_children_costs(
             expr,
             leaf_cost=self._small_leaf_cost,
@@ -3732,7 +3937,7 @@ class TestCustomExtract:
         assert list(extracted_vec) == [i64(2), i64(1), i64(3)]
 
     def test_set_container_children_costs_match_python_iteration_order(self):
-        expr = Set(i64(2), i64(1), i64(2), i64(3))
+        expr = Set([i64(2), i64(1), i64(2), i64(3)])
         extracted, _seen_expr, seen_children_costs = self._capture_container_children_costs(
             expr,
             leaf_cost=self._small_leaf_cost,
@@ -3746,7 +3951,7 @@ class TestCustomExtract:
         assert list(extracted_set) == [i64(1), i64(2), i64(3)]
 
     def test_multiset_container_children_costs_match_python_iteration_order(self):
-        expr = MultiSet(i64(2), i64(1), i64(2), i64(3))
+        expr = MultiSet([i64(2), i64(1), i64(2), i64(3)])
         extracted, _seen_expr, seen_children_costs = self._capture_container_children_costs(
             expr,
             leaf_cost=self._small_leaf_cost,
@@ -3885,6 +4090,7 @@ class TestCustomExtract:
         )
 
         if model_kind == "tree":
+            assert extractor == "tree"
             result, cost = egraph.extract(
                 DynamicCostExpr(2), include_cost=True, cost_model=default_cost_model, extractor=extractor
             )
@@ -4153,6 +4359,7 @@ class TestCustomExtract:
             return default_cost_model(callback_egraph, node, [])
 
         if model_kind == "tree":
+            assert extractor == "tree"
 
             def tree_cost(callback_egraph: EGraph, node: BaseExpr, children_costs: list[int]) -> int:
                 return marginal_cost(callback_egraph, node) + sum(children_costs)
@@ -4182,7 +4389,7 @@ class TestCustomExtract:
 
     def test_tree_cost_model_rejected_by_greedy_dag(self):
         with pytest.raises(TypeError, match="requires a DagCostModel"):
-            EGraph().extract(i64(1), cost_model=default_cost_model, extractor="greedy-dag")
+            EGraph().extract(i64(1), cost_model=default_cost_model, extractor="greedy-dag")  # type: ignore[call-overload]
 
     def test_dag_marginal_error_bubbles(self):
         def marginal_cost(egraph: EGraph, expr: BaseExpr) -> int:
@@ -4489,6 +4696,52 @@ def test_mutates_self_preserved():
     x = MutatePreserved()
     x.mutates()
     assert x == MutatePreserved().incr()
+
+
+def test_binary_conversion_replaces_higher_cost_converter() -> None:
+    class X:
+        pass
+
+    converter(X, BigInt, lambda _: BigInt(111), cost=10)
+    assert i64(1) + X() == BigInt(1) + BigInt(111)  # type: ignore[operator]
+    converter(X, BigInt, lambda _: BigInt(222), cost=1)
+    assert i64(1) + X() == BigInt(1) + BigInt(222)  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(("cost", "expected"), [(10, 2), (2, 10)])
+def test_conversion_accepts_virtual_subclass(cost: int, expected: int) -> None:
+    # Both ABCs accept lists. Break ties in registration order.
+    converter(Sequence, BigInt, lambda _: BigInt(10), cost=cost)  # type: ignore[type-abstract]
+    converter(MutableSequence, BigInt, lambda _: BigInt(2), cost=2)  # type: ignore[type-abstract]
+    items: list[int] = []
+    assert convert(items, BigInt) == BigInt(expected)
+    assert BigInt(1) + items == BigInt(1) + BigInt(expected)  # type: ignore[operator]
+    assert i64(1) + items == BigInt(1) + BigInt(expected)  # type: ignore[operator]
+
+    # A concrete registration takes precedence over both virtual bases.
+    converter(list, BigInt, lambda _: BigInt(7), cost=3)
+    assert convert(items, BigInt) == BigInt(7)
+    assert BigInt(1) + items == BigInt(1) + BigInt(7)  # type: ignore[operator]
+    assert i64(1) + items == BigInt(1) + BigInt(7)  # type: ignore[operator]
+
+
+def test_protocol_converter_does_not_block_other_sources() -> None:
+    class HasValue(Protocol):
+        value: int
+
+    class WithValue(HasValue):
+        value = 5
+
+    converter(HasValue, BigInt, lambda x: BigInt(x.value))  # type: ignore[type-abstract]
+    converter(Sequence, BigInt, lambda _: BigInt(9))  # type: ignore[type-abstract]
+    assert convert(WithValue(), BigInt) == BigInt(5)
+    assert i64(1) + WithValue() == BigInt(1) + BigInt(5)  # type: ignore[operator]
+    assert WithValue() + i64(1) == BigInt(5) + BigInt(1)  # type: ignore[operator]
+    with pytest.raises(ConvertError):
+        convert(object(), BigInt)
+    items: list[int] = []
+    assert convert(items, BigInt) == BigInt(9)
+    assert i64(1) + items == BigInt(1) + BigInt(9)  # type: ignore[operator]
 
 
 def test_binary_conversion_lookup_parent_class():

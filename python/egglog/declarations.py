@@ -6,9 +6,9 @@ We separate it it into two pieces, the references the declarations, so that we c
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
-from itertools import chain, repeat
+from itertools import chain, cycle
 from threading import RLock
 from typing import (
     TYPE_CHECKING,
@@ -29,7 +29,7 @@ from weakref import WeakValueDictionary
 from .bindings import Value
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
 
 __all__ = [
@@ -68,6 +68,7 @@ __all__ = [
     "Ident",
     "InitRef",
     "JustTypeRef",
+    "LambdaParameterDecl",
     "LetDecl",
     "LetRefDecl",
     "LetSchedulerDecl",
@@ -101,7 +102,6 @@ __all__ = [
     "UnionDecl",
     "UnnamedFunctionRef",
     "ValueDecl",
-    "collect_unbound_vars",
     "replace_typed_expr",
     "upcast_declarations",
 ]
@@ -207,13 +207,22 @@ class Declarations:
         return self
 
     def update_other(self, other: Declarations) -> None:
-        """
-        Updates the other decl with these values in place.
-        """
+        # Compose schedules in order. The graph installs each rule once.
+        for name, decl in self._rulesets.items():
+            existing = other._rulesets.get(name)
+            match decl, existing:
+                case RulesetDecl(rules), None:
+                    other._rulesets[name] = RulesetDecl(rules.copy())
+                case RulesetDecl(rules), RulesetDecl(previous):
+                    previous.extend(rules)
+                case CombinedRulesetDecl(), None:
+                    other._rulesets[name] = decl
+                case _ if existing != decl:
+                    msg = f"Conflicting ruleset declaration for {name}"
+                    raise ValueError(msg)
         other._functions |= self._functions
         other._classes |= self._classes
         other._constants |= self._constants
-        other._rulesets |= self._rulesets
 
     def get_callable_decl(self, ref: CallableRef) -> CallableDecl:  # noqa: PLR0911
         match ref:
@@ -632,6 +641,30 @@ class UnnamedFunctionRef:
     args: tuple[TypedExprDecl, ...]
     res: TypedExprDecl
 
+    @classmethod
+    def from_body(cls, parameters: dict[str, TypedExprDecl], body: TypedExprDecl) -> tuple[Self, list[TypedExprDecl]]:
+        """Return a function of (saved, x) and the captured values to supply first."""
+        captures: dict[str, TypedExprDecl] = {}
+        for var, _ in body.postorder():
+            if not isinstance(var.expr, UnboundVarDecl):
+                continue
+            name = var.expr.name
+            # A matching name alone does not tell us which call supplied this variable.
+            if parameters.get(name) == var:
+                continue
+            # A captured x must leave the parameter named x available to keyword callers.
+            while name in parameters or name in captures:
+                name = "_" + name
+            captures[name] = var
+
+        # Egglog names primitive arguments by position, with partial arguments first.
+        replacements = {
+            arg: TypedExprDecl(arg.tp, UnboundVarDecl(name, f"_{i}"))
+            for i, (name, arg) in enumerate((captures | parameters).items())
+        }
+        function = cls(tuple(replacements.values()), replace_typed_expr(body, replacements))
+        return function, list(captures.values())
+
     @property
     def signature(self) -> FunctionSignature:
         arg_types = []
@@ -756,7 +789,7 @@ class FunctionSignature:
     arg_defaults: tuple[ExprDecl | None, ...] = ()
     # If None, then the first arg is mutated and returned
     return_type: TypeOrVarRef | None = None
-    var_arg_type: TypeOrVarRef | None = None
+    var_arg_types: tuple[TypeOrVarRef, ...] = ()
     # Whether to reverse args when emitting to egglog
     reverse_args: bool = False
 
@@ -777,10 +810,8 @@ class FunctionSignature:
         Returns all type variables in the argument types.
         """
         vars = set[TypeVarRef]()
-        for arg in self.arg_types:
+        for arg in self.arg_types + self.var_arg_types:
             vars.update(arg.vars)
-        if self.var_arg_type:
-            vars.update(self.var_arg_type.vars)
         return vars
 
     @property
@@ -788,7 +819,7 @@ class FunctionSignature:
         """
         Returns all argument types, including var args.
         """
-        return chain(self.arg_types, (repeat(self.var_arg_type) if self.var_arg_type else []))
+        return chain(self.arg_types, cycle(self.var_arg_types))
 
 
 @dataclass(frozen=True)
@@ -857,6 +888,13 @@ def is_callable_decl_constructor(decls: Declarations, decl: CallableDecl) -> boo
 class UnboundVarDecl:
     name: str
     egg_name: str | None = None
+
+
+class LambdaParameterDecl(UnboundVarDecl):
+    """Two traces can each have an x. Until we give them positions, compare parameters by identity."""
+
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
 
 
 @dataclass(frozen=True)
@@ -1012,58 +1050,42 @@ class TypedExprDecl:
                 l.extend(a.descendants())
         return l
 
+    def postorder(self) -> Iterator[tuple[TypedExprDecl, tuple[TypedExprDecl, ...]]]:
+        """Visit expressions once, after their arguments. Nested function bodies have their own scope."""
+        seen: set[TypedExprDecl] = set()
+        stack: list[tuple[TypedExprDecl, tuple[TypedExprDecl, ...] | None]] = [(self, None)]
+        while stack:
+            node, args = stack.pop()
+            if node in seen:
+                continue
+            if args is None:
+                match node.expr:
+                    case CallDecl(_, args) | PartialCallDecl(CallDecl(_, args)) | GetCostDecl(_, args):
+                        stack.append((node, args))
+                        stack.extend((arg, None) for arg in reversed(args))
+                        continue
+                    case _:
+                        args = ()
+            seen.add(node)
+            yield node, args
+
 
 def replace_typed_expr(typed_expr: TypedExprDecl, replacements: Mapping[TypedExprDecl, TypedExprDecl]) -> TypedExprDecl:
-    """
-    Replace all the typed expressions in the given typed expression with the replacements.
-    """
-    # keep track of the traversed expressions for memoization
-    traversed: dict[TypedExprDecl, TypedExprDecl] = {}
-
-    def _inner(typed_expr: TypedExprDecl) -> TypedExprDecl:
-        if typed_expr in traversed:
-            return traversed[typed_expr]
-        if typed_expr in replacements:
-            res = replacements[typed_expr]
+    """Substitute from the leaves up, keeping unchanged expressions intact."""
+    result: dict[TypedExprDecl, TypedExprDecl] = {}
+    for node, args in typed_expr.postorder():
+        if node in replacements:
+            result[node] = replacements[node]
+        elif any(result[a] is not a for a in args):
+            new_args = tuple(result[a] for a in args)
+            match node.expr:
+                case PartialCallDecl(call):
+                    result[node] = TypedExprDecl(node.tp, PartialCallDecl(replace(call, args=new_args)))
+                case CallDecl() | GetCostDecl():
+                    result[node] = TypedExprDecl(node.tp, replace(node.expr, args=new_args))
         else:
-            match typed_expr.expr:
-                case CallDecl(callable, args, bound_tp_params) | PartialCallDecl(
-                    CallDecl(callable, args, bound_tp_params)
-                ):
-                    new_args = tuple(_inner(a) for a in args)
-                    call_decl = CallDecl(callable, new_args, bound_tp_params)
-                    res = TypedExprDecl(
-                        typed_expr.tp,
-                        call_decl if isinstance(typed_expr.expr, CallDecl) else PartialCallDecl(call_decl),
-                    )
-                case _:
-                    res = typed_expr
-        traversed[typed_expr] = res
-        return res
-
-    return _inner(typed_expr)
-
-
-def collect_unbound_vars(typed_expr: TypedExprDecl) -> set[TypedExprDecl]:
-    """
-    Returns the set of all unbound vars
-    """
-    seen = set[TypedExprDecl]()
-    unbound_vars = set[TypedExprDecl]()
-
-    def visit(typed_expr: TypedExprDecl) -> None:
-        if typed_expr in seen:
-            return
-        seen.add(typed_expr)
-        match typed_expr.expr:
-            case CallDecl(_, args) | PartialCallDecl(CallDecl(_, args)):
-                for arg in args:
-                    visit(arg)
-            case UnboundVarDecl(_):
-                unbound_vars.add(typed_expr)
-
-    visit(typed_expr)
-    return unbound_vars
+            result[node] = node
+    return result[typed_expr]
 
 
 ##

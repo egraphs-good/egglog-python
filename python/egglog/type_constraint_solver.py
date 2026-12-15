@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from itertools import chain, repeat
+from itertools import chain, cycle
 from typing import TYPE_CHECKING, assert_never
 
 from .declarations import *
@@ -47,7 +47,7 @@ class TypeConstraintSolver:
         self,
         fn_args: Collection[TypeOrVarRef],
         fn_return: TypeOrVarRef,
-        fn_var_args: TypeOrVarRef | None,
+        fn_var_args: tuple[TypeOrVarRef, ...],
         return_: JustTypeRef,
     ) -> Iterable[JustTypeRef]:
         """
@@ -55,10 +55,7 @@ class TypeConstraintSolver:
         """
         self.infer_typevars(fn_return, return_)
         arg_types = [self.substitute_typevars(fn_arg) for fn_arg in fn_args]
-        if fn_var_args is None:
-            return arg_types
-        var_arg_type = self.substitute_typevars(fn_var_args)
-        return chain(arg_types, repeat(var_arg_type))
+        return chain(arg_types, cycle(self.substitute_typevars(t) for t in fn_var_args))
 
     def infer_typevars(self, fn_arg: TypeOrVarRef, arg: JustTypeRef) -> None:
         """

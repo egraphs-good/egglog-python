@@ -64,7 +64,7 @@ def arange(n: Value) -> NDArray: ...
 
 @egraph.register
 def _ndarray_arange(n: Value, idx: Values):
-    yield rewrite(arange(n).shape()).to(Values(Vec(n)))
+    yield rewrite(arange(n).shape()).to(Values(Vec([n])))
     yield rewrite(arange(n)[idx]).to(idx[Value(0)])
 
 
@@ -79,9 +79,9 @@ def assert_simplifies(left: Expr, right: Expr) -> None:
     egraph.check(eq(left).to(right))
 
 
-assert_simplifies(arange(Value(10)).shape(), Values(Vec(Value(10))))
-assert_simplifies(arange(Value(10))[Values(Vec(Value(0)))], Value(0))
-assert_simplifies(arange(Value(10))[Values(Vec(Value(1)))], Value(1))
+assert_simplifies(arange(Value(10)).shape(), Values(Vec([Value(10)])))
+assert_simplifies(arange(Value(10))[Values(Vec([Value(0)]))], Value(0))
+assert_simplifies(arange(Value(10))[Values(Vec([Value(1)]))], Value(1))
 
 
 @function
@@ -131,7 +131,7 @@ def _cross(l: NDArray, r: NDArray, idx: Values):
     yield rewrite(cross(l, r)[idx]).to(l[idx] * r[idx])
 
 
-assert_simplifies(cross(arange(Value(10)), arange(Value(11))).shape(), Values(Vec(Value(10), Value(11))))
+assert_simplifies(cross(arange(Value(10)), arange(Value(11))).shape(), Values(Vec([Value(10), Value(11)])))
 assert_simplifies(cross(py_ndarray("x"), py_ndarray("y")).shape(), py_values("x.shape + y.shape"))
 assert_simplifies(cross(py_ndarray("x"), py_ndarray("y"))[py_values("idx")], py_value("x[idx] * y[idx]"))
 

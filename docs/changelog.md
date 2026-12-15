@@ -5,6 +5,20 @@ _This project uses semantic versioning_
 ## UNRELEASED
 
 - Drop Python 3.12 support under [SPEC 0](https://scientific-python.org/specs/spec-0000/). The minimum Python version is now 3.13 [#488](https://github.com/egraphs-good/egglog-python/pull/488).
+- Allow function parameters named `self` or `_egg_function_types` and type `inline_leaves()` as returning an integer [#496](https://github.com/egraphs-good/egglog-python/pull/496).
+- Resolve nested callable annotations on first use and keep importing AnyExpr silent [#495](https://github.com/egraphs-good/egglog-python/pull/495).
+- Preserve extraction errors when formatting fails and flag tree cost models passed to the greedy DAG extractor [#494](https://github.com/egraphs-good/egglog-python/pull/494).
+- Pass one iterable to `Vec`, `Set` and `MultiSet`, or use `.of` for positional elements, e.g. `Vec(xs)` or `Vec.of(a, b)`.
+  `Map({k: v})` builds `Map.of(k, v)`. Extract it before reading `.value` [#493](https://github.com/egraphs-good/egglog-python/pull/493).
+
+- Keep captured values distinct from parameters of the same name when printing functions [#492](https://github.com/egraphs-good/egglog-python/pull/492).
+- Reject invalid function, conversion and registration arguments consistently with and without `python -O` [#491](https://github.com/egraphs-good/egglog-python/pull/491).
+- Keep literal constructors consistent with their declared types, including `f64(2)` and `value=`, and reject invalid arguments even under `python -O` [#490](https://github.com/egraphs-good/egglog-python/pull/490).
+- Raise `TypeError` if the target of `set_`, `set_cost`, `delete` or `subsume` is a literal or variable, even under `python -O` [#489](https://github.com/egraphs-good/egglog-python/pull/489).
+- Preserve Egglog classes when loading a `PyObject` containing an expression or a type such as `Vec[i64]` [#486](https://github.com/egraphs-good/egglog-python/pull/486).
+- Keep named rules in their own phase and pick up rules added to a combined schedule after its first run [#485](https://github.com/egraphs-good/egglog-python/pull/485).
+- Keep outer values distinct when an `UnstableFn` parameter reuses their name [#484](https://github.com/egraphs-good/egglog-python/pull/484).
+- Make `convert()` and mixed binary operators agree when a value matches multiple abstract base classes [#483](https://github.com/egraphs-good/egglog-python/pull/483).
 - Fix `ClassVar` declarations on Python 3.14 when a module uses the default annotation behavior [#482](https://github.com/egraphs-good/egglog-python/pull/482).
 - Publish releases with `uv`, then tag and fast-forward `main` directly without a release PR or redundant CI.
 - Fix missing macOS wheels for standard CPython 3.14 when building alongside free-threaded Python.

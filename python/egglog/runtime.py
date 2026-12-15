@@ -14,10 +14,11 @@ from __future__ import annotations
 import itertools
 import operator
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import InitVar, dataclass, field, replace
+from functools import partial
 from inspect import Parameter, Signature
-from typing import TYPE_CHECKING, Any, TypeVar, Union, assert_never, cast, get_args, get_origin
+from typing import Any, TypeVar, Union, assert_never, cast, get_args, get_origin
 
 import cloudpickle
 
@@ -26,13 +27,10 @@ from .pretty import *
 from .thunk import Thunk
 from .type_constraint_solver import *
 
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-
 __all__ = [
     "ALWAYS_MUTATES_SELF",
     "ALWAYS_PRESERVED",
+    "COLLECTION_IDENTS",
     "DUMMY_VALUE",
     "LIT_IDENTS",
     "NUMERIC_BINARY_METHODS",
@@ -48,8 +46,38 @@ __all__ = [
 
 
 UNIT_IDENT = Ident.builtin("Unit")
-UNARY_LIT_IDENTS = {Ident.builtin("i64"), Ident.builtin("f64"), Ident.builtin("Bool"), Ident.builtin("String")}
-LIT_IDENTS = UNARY_LIT_IDENTS | {UNIT_IDENT, Ident.builtin("PyObject")}
+COLLECTION_IDENTS = {Ident.builtin(name) for name in ("Vec", "Set", "MultiSet", "Map")}
+LIT_IDENTS = {Ident.builtin(name) for name in ("Unit", "PyObject", "i64", "f64", "Bool", "String")}
+
+
+def _unary_literal(name: Ident, args: tuple[object, ...], kwargs: dict[str, object]) -> LitDecl | PyObjectDecl:
+    """Check the public constructor signature before choosing the representation sent to egglog."""
+    if not args and "value" in kwargs:
+        args = (kwargs.pop("value"),)
+    if len(args) != 1 or kwargs:
+        raise TypeError(f"{name.name}() takes one argument, value")
+    value = args[0]
+    match name.name, value:
+        case "PyObject", _:
+            try:
+                return PyObjectDecl(cloudpickle.dumps(value))
+            except Exception as e:
+                e.add_note(f"Failed to pickle object of type {type(value)}")
+                raise
+        case "Bool", bool() as b:
+            return LitDecl(b)
+        case "String", str() as text:
+            return LitDecl(text)
+        case "i64", int() as n if not isinstance(n, bool):
+            if not -(2**63) <= n < 2**63:
+                msg = "i64 value outside the signed 64-bit range"
+                raise OverflowError(msg)
+            return LitDecl(n)
+        case "f64", (int() | float()) as number if not isinstance(number, bool):
+            return LitDecl(float(number))
+        case _:
+            raise TypeError(f"Invalid {name.name} literal of type {type(value).__name__}")
+
 
 # All methods which should return NotImplemented if they fail to resolve and are reflected as well
 # From https://docs.python.org/3/reference/datamodel.html#emulating-numeric-types
@@ -131,12 +159,6 @@ CLASS_DESCRIPTOR_METHODS = {
     *TYPE_DEFINED_METHODS,
 }
 
-# Set this globally so we can get access to PyObject when we have a type annotation of just object.
-# This is the only time a type annotation doesn't need to include the egglog type b/c object is top so that would be redundant statically.
-_PY_OBJECT_CLASS: RuntimeClass | None = None
-# Same for functions
-_UNSTABLE_FN_CLASS: RuntimeClass | None = None
-
 T = TypeVar("T")
 
 
@@ -163,15 +185,17 @@ def resolve_type_annotation(tp: object) -> tuple[DeclarationsLike, TypeOrVarRef]
         first, *_rest = get_args(tp)
         return resolve_type_annotation(first)
 
-    # If the type is `object` then this is assumed to be a PyObjectLike, i.e. converted into a PyObject
+    # Use the canonical builtins. A runtime __origin__ created by get_type_hints
+    # can still depend on the declarations of the type arguments being resolved.
     if tp is object:
-        assert _PY_OBJECT_CLASS
-        return resolve_type_annotation(_PY_OBJECT_CLASS)
-    # If the type is a `Callable` then convert it into a UnstableFn
+        from .builtins import PyObject  # noqa: PLC0415
+
+        return resolve_type_annotation(PyObject)
     if get_origin(tp) == Callable:
-        assert _UNSTABLE_FN_CLASS
+        from .builtins import UnstableFn  # noqa: PLC0415
+
         args, ret = get_args(tp)
-        return resolve_type_annotation(_UNSTABLE_FN_CLASS[(ret, *args)])
+        return resolve_type_annotation(cast("RuntimeClass", UnstableFn)[ret, *args])
     if isinstance(tp, RuntimeClass):
         return tp, tp.__egg_tp__
     raise TypeError(f"Unexpected type annotation {tp}")
@@ -258,16 +282,14 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
     )
 
     def __post_init__(self, _egg_has_params: bool) -> None:
-        global _PY_OBJECT_CLASS, _UNSTABLE_FN_CLASS
         ident = self.__egg_tp__.ident
-        if (ident) == Ident.builtin("PyObject"):
-            _PY_OBJECT_CLASS = self
-        elif ident == Ident.builtin("UnstableFn") and not self.__egg_tp__.args:
-            _UNSTABLE_FN_CLASS = self
-        # Set the module and name so that this works with doctest
+        # cloudpickle resolves importable sorts by module and qualified name.
+        # Otherwise it can restore a copy of the methods onto the live class.
         if ident.module:
             self.__module__ = ident.module
         self.__name__ = ident.name
+        if not self.__egg_tp__.args:
+            self.__qualname__ = ident.name
 
     def verify(self) -> None:
         if not self.__egg_tp__.args:
@@ -278,35 +300,52 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         if len(self.__egg_tp__.args) != len(desired_args):
             raise ValueError(f"Expected {desired_args} type args, got {len(self.__egg_tp__.args)}")
 
+    def _collection_args(self, items: object = (), /) -> tuple[object, ...]:
+        if isinstance(items, RuntimeExpr) or not isinstance(items, Iterable):
+            raise TypeError(f"Expected an iterable. Use {self}.of for individual items.")
+        if self.__egg_tp__.ident == Ident.builtin("Map"):
+            pairs = items.items() if isinstance(items, Mapping) else items
+            return tuple(item for k, v in pairs for item in (k, v))
+        return tuple(items)
+
     def __call__(self, *args: object, **kwargs: object) -> RuntimeExpr | None:
         """
         Create an instance of this kind by calling the __init__ classmethod
         """
-        # If this is a literal type, initializing it with a literal should return a literal
-        if (name := self.__egg_tp__.ident) == Ident.builtin("PyObject"):
-            assert len(args) == 1
-            try:
-                pickled = cloudpickle.dumps(args[0])
-            except Exception as e:
-                e.add_note(f"Failed to pickle object of type {type(args[0])}")
-                raise
-            return RuntimeExpr(
-                self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), PyObjectDecl(pickled)))
-            )
+        name = self.__egg_tp__.ident
+        if name in COLLECTION_IDENTS:
+            return cast("RuntimeFunction", self.of)(*self._collection_args(*args, **kwargs))
+        if name in LIT_IDENTS:
+            if name == UNIT_IDENT:
+                if args or kwargs:
+                    msg = "Unit() takes no arguments"
+                    raise TypeError(msg)
+                literal: LitDecl | PyObjectDecl = LitDecl(None)
+            else:
+                literal = _unary_literal(name, args, kwargs)
+            return RuntimeExpr(self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), literal)))
         if name == Ident.builtin("UnstableFn"):
-            assert not kwargs
-            fn_arg, *partial_args = args
-            del args
+            if not args or kwargs:
+                msg = "UnstableFn expects a function followed by positional arguments"
+                raise TypeError(msg)
+            fn_arg, partial_args = args[0], args[1:]
+            if isinstance(fn_arg, RuntimeClass) and fn_arg.__egg_tp__.ident in COLLECTION_IDENTS:
+                partial_args = fn_arg._collection_args(*partial_args)
+                fn_arg = fn_arg.of
             # Assumes we don't have types set for UnstableFn w/ generics, that they have to be inferred
 
             # 1. Call it with the partial args, and use untyped vars for the rest of the args
-            res = cast("Callable", fn_arg)(*partial_args, _egg_function_types=self.__egg_tp__.args)
-            assert res is not None, "Mutable partial functions not supported"
+            res = cast("Callable", fn_arg)(*partial_args, _egg_function_types=self.__egg_tp__)
+            if res is None:
+                msg = "Mutable partial functions are not supported"
+                raise TypeError(msg)
             # 2. Use the inferred return type and inferred rest arg types as the types of the function, and
             #    the partially applied args as the args.
             call = (res_typed_expr := res.__egg_typed_expr__).expr
             return_tp = res_typed_expr.tp
-            assert isinstance(call, CallDecl), "partial function must be a call"
+            if not isinstance(call, CallDecl):
+                msg = "A partial application must produce a function call"
+                raise TypeError(msg)
             # Clip off the remaining arguments
             captured_args = len(partial_args) + int(
                 isinstance(fn_arg, RuntimeFunction) and isinstance(fn_arg.__egg_bound__, RuntimeExpr)
@@ -316,19 +355,8 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             type_ref = JustTypeRef(Ident.builtin("UnstableFn"), (return_tp, *remaining_arg_types))
             return RuntimeExpr.__from_values__(Declarations.create(self, res), TypedExprDecl(type_ref, value))
 
-        if name in UNARY_LIT_IDENTS:
-            assert len(args) == 1
-            assert isinstance(args[0], int | float | str | bool)
-            return RuntimeExpr(
-                self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), LitDecl(args[0])))
-            )
-        if name == UNIT_IDENT:
-            assert len(args) == 0
-            return RuntimeExpr(
-                self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), LitDecl(None)))
-            )
         fn = RuntimeFunction(self.__egg_decls_thunk__, Thunk.value(InitRef(name)), self.__egg_tp__.to_just())
-        return fn(*args, **kwargs)  # type: ignore[arg-type]
+        return fn(*args, **kwargs)
 
     def __dir__(self) -> Iterable[str]:
         cls_decl = self.__egg_decls__._classes[self.__egg_tp__.ident]
@@ -339,6 +367,11 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             + list(cls_decl.methods)
             + list(cls_decl.properties)
         )
+
+    def __reduce__(self) -> tuple[object, tuple[object, ...]]:
+        # A specialization like Vec[i64] is an instance. Rebuild it before
+        # pickle can consult its computed __dict__ on an uninitialized object.
+        return partial(RuntimeClass, _egg_has_params=True), (self.__egg_decls_thunk__, self.__egg_tp__)
 
     def __getitem__(self, args: object) -> RuntimeClass:
         if not isinstance(args, tuple):
@@ -507,7 +540,7 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         return self.__egg_ref_thunk__()
 
     def __call__(  # noqa: C901,PLR0912
-        self, *args: object, _egg_function_types: tuple[TypeOrVarRef, ...] | None = None, **kwargs: object
+        self, /, *args: object, **kwargs: object
     ) -> RuntimeExpr | None:
         from .conversion import resolve_literal  # noqa: PLC0415
 
@@ -518,12 +551,20 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         except Exception as e:
             e.add_note(f"Failed to find callable {self}")
             raise
+        # A user keyword can have the same name. Only partial application passes an UnstableFn type.
+        _egg_function_types = None
+        marker = kwargs.get("_egg_function_types")
+        if isinstance(marker, TypeRefWithVars) and marker.ident == Ident.builtin("UnstableFn"):
+            del kwargs["_egg_function_types"]
+            _egg_function_types = marker.args
         decls = self.__egg_decls__.copy()
         # Special case function application bc we dont support variadic generics yet generally
         if signature == "fn-app":
             fn, *rest_args = args
             args = tuple(rest_args)
-            assert not kwargs
+            if kwargs:
+                msg = "UnstableFn calls take only positional arguments"
+                raise TypeError(msg)
             assert isinstance(fn, RuntimeExpr)
             decls.update(fn)
             function_value = fn.__egg_typed_expr__
@@ -562,7 +603,10 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
             bound_tp_params = self.__egg_bound__.args
         else:
             bound_tp_params = ()
-        assert (operator.ge if signature.var_arg_type else operator.eq)(len(args), len(signature.arg_types))
+        assert (operator.ge if signature.var_arg_types else operator.eq)(len(args), len(signature.arg_types))
+        if signature.var_arg_types and (len(args) - len(signature.arg_types)) % len(signature.var_arg_types):
+            msg = "Expected alternating keys and values"
+            raise TypeError(msg)
         # Hack to allow being explicit on function types when casting. # noqa: FIX004
         for _fn_tp in _egg_function_types or ():
             try:
@@ -647,7 +691,7 @@ def to_py_signature(sig: FunctionSignature, decls: Declarations, optional_args: 
         )
         for n, d, t in zip(sig.arg_names, sig.arg_defaults, sig.arg_types, strict=True)
     ]
-    if isinstance(sig, FunctionSignature) and sig.var_arg_type is not None:
+    if isinstance(sig, FunctionSignature) and sig.var_arg_types:
         parameters.append(Parameter("__rest", Parameter.VAR_POSITIONAL))
     return Signature(parameters)
 

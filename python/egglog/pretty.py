@@ -455,7 +455,7 @@ class PrettyContext:
         # Dont try counting defaults for function application
         if isinstance(signature, FunctionSignature):
             for arg, default in zip(
-                reversed(args), reversed(signature.arg_defaults), strict=not signature.var_arg_type
+                reversed(args), reversed(signature.arg_defaults), strict=not signature.var_arg_types
             ):
                 if arg.expr != default:
                     break
@@ -610,15 +610,24 @@ class PrettyContext:
         """
         Pretty print the body of a function, partially applying some arguments.
         """
-        var_args = fn.args
-        replacements = dict(zip(var_args, args, strict=False))
-        var_args = var_args[len(args) :]
-        res = replace_typed_expr(fn.res, replacements)
-        arg_names = fn.args[len(args) :]
-        prefix = "lambda"
-        if arg_names:
-            prefix += f" {', '.join(self(a) for a in arg_names)}"
-        return f"{prefix}: {self(res)}"
+        # Substituting a captured x into lambda x: saved - x would print x - x.
+        # Rename only in the printed expression so fn.value(x=...) still works.
+        used = {node.expr.name for node, _ in fn.res.postorder() if isinstance(node.expr, LetRefDecl)}
+        for arg in args:
+            used.update(
+                node.expr.name for node, _ in arg.postorder() if isinstance(node.expr, (UnboundVarDecl, LetRefDecl))
+            )
+        replacements = dict(zip(fn.args, args, strict=False))
+        params = []
+        for param in fn.args[len(args) :]:
+            name = self(param)
+            while name in used:
+                name += "_"
+            used.add(name)
+            params.append(name)
+            replacements[param] = TypedExprDecl(param.tp, UnboundVarDecl(name))
+        body = replace_typed_expr(fn.res, replacements)
+        return f"lambda {', '.join(params)}: {self(body)}"
 
 
 def is_valid_python_expr(s: str) -> bool:

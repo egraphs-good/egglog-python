@@ -271,8 +271,8 @@ class EGraphState:
     # backend symbols without rescanning the complete declaration graph for
     # every generated callable, sort, cost table, and synthetic let.
     _explicit_backend_names: set[str] = field(default_factory=set, init=False, repr=False)
-    # Mapping of added rulesets to the added rules
-    rulesets: dict[Ident, set[RewriteOrRuleDecl]] = field(default_factory=dict)
+    # Ordinary rulesets grow. Combined rulesets have fixed, ordered children.
+    rulesets: dict[Ident, set[RewriteOrRuleDecl] | CombinedRulesetDecl] = field(default_factory=dict)
     # Persistent schedulers live outside a single run-schedule command; only emit their let once per active scope.
     registered_persistent_schedulers: set[UUID] = field(default_factory=set)
 
@@ -338,7 +338,7 @@ class EGraphState:
             save_egglog_string=self.egglog_file_state is not None,
             egglog_file_state=self.egglog_file_state,
             __egg_decls__=self.__egg_decls__.copy(),
-            rulesets={k: v.copy() for k, v in self.rulesets.items()},
+            rulesets={k: v.copy() if isinstance(v, set) else v for k, v in self.rulesets.items()},
             registered_persistent_schedulers=self.registered_persistent_schedulers.copy(),
             egg_fn_to_callable_refs={k: v.copy() for k, v in self.egg_fn_to_callable_refs.items()},
             callable_ref_to_egg_fn=self.callable_ref_to_egg_fn.copy(),
@@ -508,8 +508,6 @@ class EGraphState:
 
         If it does, it returns a new schedule with all the required let bindings added to the other scope.
         If not, returns none.
-
-        Also processes all rulesets in the schedule to make sure they are registered.
         """
         bound_schedulers: list[UUID] = []
         unbound_schedulers: dict[UUID, BackOffDecl] = {}
@@ -526,8 +524,7 @@ class EGraphState:
                         return helper(inner)
                     finally:
                         bound_schedulers.pop()
-                case RunDecl(ruleset_name, _, scheduler):
-                    self.ruleset_to_egg(ruleset_name)
+                case RunDecl(_, _, scheduler):
                     if scheduler and scheduler.id not in bound_schedulers:
                         if scheduler.persistent:
                             persistent_schedulers[scheduler.id] = scheduler
@@ -648,13 +645,7 @@ class EGraphState:
             ],
         )
 
-    def ruleset_to_egg(self, ident: Ident) -> None:  # noqa: C901
-        """
-        Registers a ruleset if it's not already registered.
-        """
-        if ident.name == "" and ident not in self.__egg_decls__._rulesets:
-            self.rulesets.setdefault(ident, set())
-            return
+    def ruleset_to_egg(self, ident: Ident, decl: RulesetDecl | CombinedRulesetDecl) -> None:
         egg_name = str(ident)
         if self.egglog_file_state is not None and (
             not _egg_name_is_source_safe_symbol(egg_name) or _egg_name_is_parser_literal(egg_name)
@@ -664,27 +655,24 @@ class EGraphState:
                 "it does not serialize as one Egglog symbol"
             )
             raise ValueError(msg)
-        match self.__egg_decls__._rulesets[ident]:
-            case RulesetDecl(rules):
-                if ident not in self.rulesets:
-                    if str(ident):
-                        self.run_program(bindings.AddRuleset(span(), str(ident)))
-                    added_rules = self.rulesets[ident] = set()
-                else:
-                    added_rules = self.rulesets[ident]
+
+        installed = self.rulesets.get(ident)
+        match decl, installed:
+            case RulesetDecl(rules), None | set():
+                if installed is None:
+                    if egg_name:
+                        self.run_program(bindings.AddRuleset(span(), egg_name))
+                    installed = self.rulesets[ident] = set()
                 for rule in rules:
-                    if rule in added_rules:
-                        continue
-                    commands = self.commands_to_egg(rule, ident)
-                    self.run_program(*commands)
-                    added_rules.add(rule)
-            case CombinedRulesetDecl(rulesets):
-                if ident in self.rulesets:
-                    return
-                self.rulesets[ident] = set()
-                for ruleset in rulesets:
-                    self.ruleset_to_egg(ruleset)
-                self.run_program(bindings.UnstableCombinedRuleset(span(), str(ident), list(map(str, rulesets))))
+                    if rule not in installed:
+                        self.run_program(*self.commands_to_egg(rule, ident))
+                        installed.add(rule)
+            case CombinedRulesetDecl(children), None:
+                self.run_program(bindings.UnstableCombinedRuleset(span(), egg_name, list(map(str, children))))
+                self.rulesets[ident] = decl
+            case _ if installed != decl:
+                msg = f"Conflicting ruleset declaration for {ident}"
+                raise ValueError(msg)
 
     def commands_to_egg(  # noqa: C901, PLR0912
         self, cmd: CommandDecl, ruleset: Ident
@@ -1655,7 +1643,7 @@ class EGraphState:
                 xs_ = self.egraph.value_to_set(value)
                 (v_tp,) = tp.args
                 return CallDecl(
-                    InitRef(Ident.builtin("Set")),
+                    ClassMethodRef(Ident.builtin("Set"), "of"),
                     tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs_),
                     (v_tp,) if not xs_ else (),
                 )
@@ -1663,7 +1651,7 @@ class EGraphState:
                 xs = self.egraph.value_to_vec(value)
                 (v_tp,) = tp.args
                 return CallDecl(
-                    InitRef(Ident.builtin("Vec")),
+                    ClassMethodRef(Ident.builtin("Vec"), "of"),
                     tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs),
                     (v_tp,) if not xs else (),
                 )
@@ -1671,7 +1659,7 @@ class EGraphState:
                 xs = self.egraph.value_to_multiset(value)
                 (v_tp,) = tp.args
                 return CallDecl(
-                    InitRef(Ident.builtin("MultiSet")),
+                    ClassMethodRef(Ident.builtin("MultiSet"), "of"),
                     tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs),
                     (v_tp,) if not xs else (),
                 )
@@ -1700,7 +1688,7 @@ class EGraphState:
             if signature.semantic_return_type.ident != return_tp.ident:
                 continue
             arg_types = TypeConstraintSolver().infer_arg_types(
-                signature.arg_types, signature.semantic_return_type, signature.var_arg_type, return_tp
+                signature.arg_types, signature.semantic_return_type, signature.var_arg_types, return_tp
             )
             args = tuple(
                 TypedExprDecl(tp, self.value_to_expr(tp, v)) for tp, v in zip(arg_types, partial_args, strict=False)
@@ -1883,7 +1871,7 @@ class FromEggState:
                     bound_args = ()
                 try:
                     arg_types = tcs.infer_arg_types(
-                        signature.arg_types, signature.semantic_return_type, signature.var_arg_type, tp
+                        signature.arg_types, signature.semantic_return_type, signature.var_arg_types, tp
                     )
                     # Include this in try because of iterable
                     a_tp = list(zip(term_args, arg_types, strict=False))
@@ -1892,7 +1880,8 @@ class FromEggState:
                 args = tuple(self.resolve_term(a, tp) for a, tp in a_tp)
                 # Only save bound tp params if needed for inferring return type
                 # this is true if the set of set of type vars in the return are not a subset of those in the args
-                bound_tp_params = () if signature.semantic_return_type.vars.issubset(signature.arg_vars) else bound_args
+                arg_vars = signature.arg_vars if args else set()
+                bound_tp_params = () if signature.semantic_return_type.vars.issubset(arg_vars) else bound_args
                 return CallDecl(callable_ref, args, bound_tp_params)
         raise ValueError(
             f"Could not find callable ref for call {term}. None of these refs matched the types: {possible_callable_refs}"

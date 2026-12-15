@@ -413,3 +413,34 @@ class TestNormalFns:
         egglog = egraph.as_egglog_string
         assert "_lambda_0" in egglog
         assert "_lambda_1" in egglog
+
+
+def test_nested_lambda_distinguishes_shadowed_parameter() -> None:
+    def subtract_from(x: i64) -> UnstableFn[i64, i64]:
+        saved = x
+        return convert(lambda x: saved - x, UnstableFn[i64, i64])
+
+    tp = UnstableFn[UnstableFn[i64, i64], i64]
+    fn = convert(subtract_from, tp)
+    assert EGraph().extract(fn(i64(7))(i64(2))) == i64(5)
+    rebuilt = convert(eval(str(fn)), tp)
+    assert EGraph().extract(rebuilt(i64(7))(i64(2))) == i64(5)
+
+
+def test_printed_function_only_avoids_names_it_captures() -> None:
+    graph = EGraph()
+    tp = UnstableFn[i64, i64]
+    saved = graph.let("x", i64(7))
+    fn = convert(lambda x: saved - x, tp)
+    assert graph.extract(fn.value(x=i64(2))) == i64(5)  # type: ignore[call-arg]
+    rebuilt = convert(eval(str(fn), {"x": saved}), tp)
+    assert graph.extract(rebuilt(i64(2))) == i64(5)
+
+
+def test_closure_captures_the_argument_of_a_cost_lookup() -> None:
+    @function
+    def build(x: i64, y: i64) -> UnstableFn[i64, i64]:
+        return convert(lambda z: y + get_cost(Math(x)) - z, UnstableFn[i64, i64])
+
+    graph = EGraph(set_cost(Math(3), 11), set_cost(Math(4), 22))
+    assert graph.extract(build(i64(3), i64(4))(i64(2))) == i64(13)
