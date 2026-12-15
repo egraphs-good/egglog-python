@@ -12,6 +12,7 @@ so they are not mangled by Python and can be accessed by the user.
 from __future__ import annotations
 
 import itertools
+import operator
 import types
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import InitVar, dataclass, field, replace
@@ -29,7 +30,7 @@ from .type_constraint_solver import *
 __all__ = [
     "ALWAYS_MUTATES_SELF",
     "ALWAYS_PRESERVED",
-    "COLLECTION_OF_REFS",
+    "COLLECTION_IDENTS",
     "DUMMY_VALUE",
     "LIT_IDENTS",
     "NUMERIC_BINARY_METHODS",
@@ -46,13 +47,6 @@ __all__ = [
 
 UNIT_IDENT = Ident.builtin("Unit")
 COLLECTION_IDENTS = {Ident.builtin(name) for name in ("Vec", "Set", "MultiSet", "Map")}
-COLLECTION_OF_REFS = {ClassMethodRef(ident, "of") for ident in COLLECTION_IDENTS}
-MAP_IDENT = Ident.builtin("Map")
-# Match the terms Rust extracts. Empty vectors already extract as vec-empty.
-_EMPTY_ALIASES: dict[CallableRef, CallableRef] = {
-    ClassMethodRef(MAP_IDENT, "empty"): ClassMethodRef(MAP_IDENT, "of"),
-    ClassMethodRef(Ident.builtin("Set"), "empty"): ClassMethodRef(Ident.builtin("Set"), "of"),
-}
 LIT_IDENTS = {Ident.builtin(name) for name in ("Unit", "PyObject", "i64", "f64", "Bool", "String")}
 
 
@@ -315,11 +309,21 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         if len(self.__egg_tp__.args) != len(desired_args):
             raise ValueError(f"Expected {desired_args} type args, got {len(self.__egg_tp__.args)}")
 
-    def __call__(self, /, *args: object, **kwargs: object) -> RuntimeExpr | None:
+    def _collection_args(self, items: object = (), /) -> tuple[object, ...]:
+        if isinstance(items, RuntimeExpr) or not isinstance(items, Iterable):
+            raise TypeError(f"Expected an iterable. Use {self}.of for individual items.")
+        if self.__egg_tp__.ident == Ident.builtin("Map"):
+            pairs = items.items() if isinstance(items, Mapping) else items
+            return tuple(item for k, v in pairs for item in (k, v))
+        return tuple(items)
+
+    def __call__(self, *args: object, **kwargs: object) -> RuntimeExpr | None:
         """
         Create an instance of this kind by calling the __init__ classmethod
         """
         name = self.__egg_tp__.ident
+        if name in COLLECTION_IDENTS:
+            return cast("RuntimeFunction", self.of)(*self._collection_args(*args, **kwargs))
         if name in LIT_IDENTS:
             if name == UNIT_IDENT:
                 if args or kwargs:
@@ -334,9 +338,10 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
                 msg = "UnstableFn expects a function followed by positional arguments"
                 raise TypeError(msg)
             fn_arg, partial_args = args[0], args[1:]
-            # Expand iterable constructors before counting captured arguments.
             if isinstance(fn_arg, RuntimeClass) and fn_arg.__egg_tp__.ident in COLLECTION_IDENTS:
-                fn_arg, partial_args = fn_arg._collection_call(partial_args, {})
+                partial_args = fn_arg._collection_args(*partial_args)
+                fn_arg = fn_arg.of
+            # Assumes we don't have types set for UnstableFn w/ generics, that they have to be inferred
 
             # 1. Call it with the partial args, and use untyped vars for the rest of the args
             res = cast("Callable", fn_arg)(*partial_args, _egg_function_types=self.__egg_tp__.args)
@@ -359,38 +364,8 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             type_ref = JustTypeRef(Ident.builtin("UnstableFn"), (return_tp, *remaining_arg_types))
             return RuntimeExpr.__from_values__(Declarations.create(self, res), TypedExprDecl(type_ref, value))
 
-        if name in COLLECTION_IDENTS:
-            fn, args = self._collection_call(args, kwargs)
-            return fn(*args)
         fn = RuntimeFunction(self.__egg_decls_thunk__, Thunk.value(InitRef(name)), self.__egg_tp__.to_just())
         return fn(*args, **kwargs)  # type: ignore[arg-type]
-
-    def _collection_call(
-        self, args: tuple[object, ...], kwargs: dict[str, object]
-    ) -> tuple[RuntimeFunction, tuple[object, ...]]:
-        """Translate an iterable or mapping into a variadic primitive call."""
-        ident = self.__egg_tp__.ident
-        items = args[0] if args else ()
-        is_map = ident == MAP_IDENT
-        if is_map:
-            if len(args) > 1:
-                raise TypeError(f"Map expected at most 1 positional argument, got {len(args)}")
-            msg = f"Map expected a mapping or iterable of (key, value) pairs, got {type(items).__name__}"
-            if isinstance(items, Mapping):
-                items = items.items()
-        else:
-            msg = f"{ident.name}() expects a single iterable of items (use {ident.name}.of(...) for positional items)"
-            if kwargs or len(args) > 1:
-                raise TypeError(msg)
-        if isinstance(items, (RuntimeExpr, str, bytes)):
-            raise TypeError(msg)
-        try:
-            entries = iter(cast("Iterable[Any]", items))
-        except TypeError:
-            raise TypeError(msg) from None
-        if is_map:
-            entries = (item for k, v in itertools.chain(entries, kwargs.items()) for item in (k, v))
-        return cast("RuntimeFunction", self.of), tuple(entries)
 
     def __dir__(self) -> Iterable[str]:
         cls_decl = self.__egg_decls__._classes[self.__egg_tp__.ident]
@@ -631,16 +606,10 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
             bound_tp_params = self.__egg_bound__.args
         else:
             bound_tp_params = ()
-        arg_types = signature.argument_types(len(args))
-        collection_partial = _egg_function_types is not None and self.__egg_ref__ in COLLECTION_OF_REFS
-        if collection_partial and _egg_function_types:
-            result = _egg_function_types[0].to_just()
-            if (
-                len(_egg_function_types) != 1
-                or result.ident != signature.semantic_return_type.ident
-                or (bound_tp_params and bound_tp_params != result.args)
-            ):
-                raise TypeError(f"Collection constructor {self} cannot have type {_egg_function_types}")
+        assert (operator.ge if signature.var_arg_types else operator.eq)(len(args), len(signature.arg_types))
+        if signature.var_arg_types and (len(args) - len(signature.arg_types)) % len(signature.var_arg_types):
+            msg = "Expected alternating keys and values"
+            raise TypeError(msg)
         # Hack to allow being explicit on function types when casting. # noqa: FIX004
         for _fn_tp in _egg_function_types or ():
             try:
@@ -648,8 +617,10 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
             except TypeVarError:
                 continue
             tcs.bind_class(_fn_tp_just, decls)
+            if _fn_tp_just.args:
+                pass
         # Try using any runtime expressions passed in to help infer typevars
-        for arg, tp in zip(args, arg_types, strict=True):
+        for arg, tp in zip(args, signature.all_args, strict=False):
             if not isinstance(arg, RuntimeExpr):
                 continue
             try:
@@ -662,7 +633,7 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
             resolve_literal(
                 tcs.substitute_typevars_try_function(tp, arg, Thunk.value(decls)).to_var(), arg, Thunk.value(decls)
             )
-            for arg, tp in zip(args, arg_types, strict=True)
+            for arg, tp in zip(args, signature.all_args, strict=False)
         ]
         decls.update(*upcasted_args)
         arg_exprs = tuple(arg.__egg_typed_expr__ for arg in upcasted_args)
@@ -670,12 +641,7 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         # If we were using unstable-app to call a function, add that function back as the first arg.
         if function_value:
             arg_exprs = (function_value, *arg_exprs)
-        if collection_partial:
-            bound_tp_params = return_tp.args
-        ref = self.__egg_ref__
-        if not arg_exprs:
-            ref = _EMPTY_ALIASES.get(ref, ref)
-        expr_decl = CallDecl(ref, arg_exprs, bound_tp_params)
+        expr_decl = CallDecl(self.__egg_ref__, arg_exprs, bound_tp_params)
         typed_expr_decl = TypedExprDecl(return_tp, expr_decl)
         # If there is not return type, we are mutating the first arg
         if not signature.return_type:
@@ -728,7 +694,7 @@ def to_py_signature(sig: FunctionSignature, decls: Declarations, optional_args: 
         )
         for n, d, t in zip(sig.arg_names, sig.arg_defaults, sig.arg_types, strict=True)
     ]
-    if sig.var_arg_types:
+    if isinstance(sig, FunctionSignature) and sig.var_arg_types:
         parameters.append(Parameter("__rest", Parameter.VAR_POSITIONAL))
     return Signature(parameters)
 
@@ -864,12 +830,6 @@ _no_method_sentinel = object()
 def _get_expr_method(expr: RuntimeExpr, name: str) -> object:
     if name in (preserved_methods := expr.__egg_class_decl__.preserved_methods):
         return preserved_methods[name].__get__(expr)
-    if name in expr.__egg_class_decl__.class_methods:
-        return RuntimeFunction(
-            expr.__egg_decls_thunk__,
-            Thunk.value(ClassMethodRef(expr.__egg_class_ident__, name)),
-            expr.__egg_typed_expr__.tp,
-        )
     if name in expr.__egg_class_decl__.methods:
         return RuntimeFunction(expr.__egg_decls_thunk__, Thunk.value(MethodRef(expr.__egg_class_ident__, name)), expr)
     return _no_method_sentinel

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
+from itertools import chain, cycle
 from threading import RLock
 from typing import (
     TYPE_CHECKING,
@@ -776,7 +777,7 @@ class ConstantDecl:
         return FunctionSignature(return_type=self.type_ref.to_var())
 
 
-# Calls whose argument types depend on the supplied function.
+# special cases for partial function creation and application, which cannot use the normal python rules
 SpecialFunctions: TypeAlias = Literal["fn-partial", "fn-app"]
 
 
@@ -788,7 +789,6 @@ class FunctionSignature:
     arg_defaults: tuple[ExprDecl | None, ...] = ()
     # If None, then the first arg is mutated and returned
     return_type: TypeOrVarRef | None = None
-    # Repeating group of variadic argument types, e.g. (T,) for vec-of or (K, V) for map-of.
     var_arg_types: tuple[TypeOrVarRef, ...] = ()
     # Whether to reverse args when emitting to egglog
     reverse_args: bool = False
@@ -804,16 +804,22 @@ class FunctionSignature:
     def mutates(self) -> bool:
         return self.return_type is None
 
-    def argument_types(self, count: int) -> tuple[TypeOrVarRef, ...]:
-        """Expand complete variadic groups, allowing a fixed prefix for partial applications."""
-        if count <= len(self.arg_types):
-            return self.arg_types[:count]
-        extra = count - len(self.arg_types)
-        if not self.var_arg_types:
-            raise ValueError(f"Invalid argument count {count} for {self}")
-        if extra % len(self.var_arg_types):
-            raise ValueError(f"Expected groups of {len(self.var_arg_types)} arguments, got {extra}")
-        return self.arg_types + self.var_arg_types * (extra // len(self.var_arg_types))
+    @property
+    def arg_vars(self) -> set[TypeVarRef]:
+        """
+        Returns all type variables in the argument types.
+        """
+        vars = set[TypeVarRef]()
+        for arg in self.arg_types + self.var_arg_types:
+            vars.update(arg.vars)
+        return vars
+
+    @property
+    def all_args(self) -> Iterable[TypeOrVarRef]:
+        """
+        Returns all argument types, including var args.
+        """
+        return chain(self.arg_types, cycle(self.var_arg_types))
 
 
 @dataclass(frozen=True)

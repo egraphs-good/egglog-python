@@ -312,46 +312,6 @@ def test_frozen_egraph_str_grounding() -> None:
     assert str(frozen) == "EGraph(union(g()).with_(h()), f(g())).freeze()"
 
 
-@pytest.mark.parametrize(
-    ("expr", "expected"),
-    [
-        (Vec.of(i64(2), i64(1)), "Vec.of(i64(2), i64(1))"),
-        (Set([i64(2), i64(1)]), "Set.of(i64(2), i64(1))"),
-        (MultiSet([i64(1), i64(1)]), "MultiSet.of(i64(1), i64(1))"),
-        (Map({String("a"): i64(1)}), 'Map.of(String("a"), i64(1))'),
-        (Map([(i64(1), i64(2)), (i64(1), i64(3))]), "Map.of(i64(1), i64(2), i64(1), i64(3))"),
-        (Vec[i64](), "Vec[i64].of()"),
-        (Set[i64](), "Set[i64].of()"),
-        (MultiSet[i64](), "MultiSet[i64].of()"),
-        (Map[String, i64](), "Map[String, i64].of()"),
-    ],
-)
-def test_collection_round_trip(expr, expected):
-    assert str(expr) == expected
-    assert eval(str(expr)) == expr
-    extracted = EGraph().extract(expr)
-    assert eval(str(extracted)) == extracted
-    frozen = EGraph(let("x", expr)).freeze()
-    assert eval(str(frozen)) == frozen
-
-
-def test_map_symbolic_key_round_trip():
-    expr = Map({A(): i64(1)})
-    assert str(expr) == "Map.of(A(), i64(1))"
-    assert eval(str(expr)) == expr
-    frozen = EGraph(let("x", expr)).freeze()
-    # Frozen equality-sort values belong to their original graph.
-    assert str(eval(str(frozen))) == str(frozen)
-
-
-def test_callable_collection_round_trip():
-    fn = convert(lambda x: x + 1, UnstableFn[i64, i64])
-    for expr in (Vec([fn]), Set([fn]), MultiSet([fn]), Map({i64(1): fn}), Map([(fn, i64(1))])):
-        assert eval(str(expr)) == expr
-        frozen = EGraph(let("x", expr)).freeze()
-        assert eval(str(frozen)) == frozen
-
-
 def test_frozen_egraph_str_let_vec_constructor() -> None:
     egraph = EGraph()
     egraph.register(let("$x", Vec.of(A())))
