@@ -521,12 +521,9 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
         while args := get_callable_args(self, Map.insert):
             self, k, v = args  # noqa: PLW0642
             items.append((k, v))
-        if (base := get_callable_args(self, Map[T, V])) is not None:
-            result: dict[T, V] = dict(batched(base, 2))
-        elif get_callable_args(self, Map.empty) is not None:
-            result = {}
-        else:
-            raise ExprValueError(self, "Map(...), Map.empty(), or Map.insert(...)")
+        if (base := get_callable_args(self, Map[T, V])) is None:
+            raise ExprValueError(self, "Map(...) or Map.insert(...)")
+        result: dict[T, V] = dict(batched(base, 2))
         result.update(reversed(items))
         return result
 
@@ -574,11 +571,7 @@ TO = TypeVar("TO")
 VO = TypeVar("VO")
 A = TypeVar("A", bound=BaseExpr)
 
-converter(
-    dict,
-    Map,
-    lambda t: Map[get_type_args()](t) if t else Map[get_type_args()].empty(),  # type: ignore[misc, operator]
-)
+converter(dict, Map, lambda t: Map[get_type_args()](t))  # type: ignore[misc, operator]
 
 MapLike: TypeAlias = Map[T, V] | dict[TO, VO]
 
@@ -596,8 +589,6 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
     @method(preserve=True)  # type: ignore[prop-decorator]
     @property
     def value(self) -> set[T]:
-        if get_callable_args(self, Set.empty) is not None:
-            return set()
         args: tuple[T, ...] | None = get_callable_args(self, Set.of)
         if args is not None:
             return set(args)

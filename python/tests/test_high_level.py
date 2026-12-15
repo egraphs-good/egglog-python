@@ -1994,6 +1994,8 @@ def test_collection_sequence_protocol():
     ("ctor", "args"),
     [
         (Vec[i64], ()),
+        (Map[String, i64].empty, ()),
+        (Set[i64].empty, ()),
         (Vec[i64], ([i64(1), i64(2)],)),
         (Set[i64], ([i64(1), i64(2)],)),
         (MultiSet[i64], ([i64(1), i64(1)],)),
