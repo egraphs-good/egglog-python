@@ -43,7 +43,13 @@ class ConvertError(Exception):
 
 def converter(from_type: type[T], to_type: type[V], fn: Callable[[T], V], cost: int = 1) -> None:
     """
-    Register a converter from some type to an egglog type.
+    Register a converter from a Python or egglog type to an egglog type.
+
+    For each target, converters on the source's method resolution order take
+    precedence. Otherwise the cheapest matching virtual base wins. Equal costs
+    keep the first registration. Binary operators minimize the combined cost
+    among supported conversions. When both inputs are Egglog expressions,
+    at least one keeps its original type.
     """
     to_type_name = process_tp(to_type)
     if not isinstance(to_type_name, JustTypeRef):
@@ -179,17 +185,34 @@ def min_binary_conversion(
     return best_method[1], best_method[2]
 
 
-def _all_conversions_from(tp: JustTypeRef | type) -> list[tuple[int, JustTypeRef, Callable[[Any], RuntimeExpr]]]:
+def _matches_source(tp: type, source: type | JustTypeRef) -> bool:
+    if not isinstance(source, type):
+        return False
+    if source in tp.__mro__:
+        return True
+    try:
+        return issubclass(tp, source)
+    except TypeError:
+        # A protocol with data members can be an explicit base but cannot
+        # participate in virtual subclass checks.
+        return False
+
+
+def _all_conversions_from(tp: type) -> list[tuple[int, JustTypeRef, Callable[[Any], RuntimeExpr]]]:
     """
     Get all conversions from a type to other types.
 
     Returns a list of tuples of (cost, target type, conversion function).
     """
-    return [
-        (cost, target, fn)
-        for (source, target), (cost, fn) in CONVERSIONS.items()
-        if (issubclass(tp, source) if isinstance(tp, type) and isinstance(source, type) else source == tp)
-    ]
+    # Promotion must choose the same converter for each target as convert().
+    targets = dict.fromkeys(target for source, target in CONVERSIONS if _matches_source(tp, source))
+    options = []
+    for target in targets:
+        conversion = _lookup_conversion(tp, target)
+        assert conversion is not None
+        cost, fn = conversion
+        options.append((cost, target, fn))
+    return options
 
 
 def identity(x: Any) -> Any:
@@ -249,7 +272,19 @@ def _lookup_conversion(lhs: type | JustTypeRef, rhs: JustTypeRef) -> tuple[int, 
             return CONVERSIONS[key]
         if rhs.args and (key := (lhs_type, JustTypeRef(rhs.ident))) in CONVERSIONS:
             return CONVERSIONS[key]
-    return None
+    if not isinstance(lhs, type):
+        return None
+    # Virtual base classes do not appear in the MRO. Equal costs retain
+    # registration order, just as they do for a single source and target.
+    return min(
+        (
+            conversion
+            for (source, target), conversion in CONVERSIONS.items()
+            if _is_type_compatible(rhs, target) and _matches_source(lhs, source)
+        ),
+        key=lambda c: c[0],
+        default=None,
+    )
 
 
 def _debug_print_converters():
