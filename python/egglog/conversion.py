@@ -207,7 +207,7 @@ def get_type_args() -> tuple[type, ...]:
 
 
 @contextmanager
-def with_type_args(args: tuple[JustTypeRef, ...], decls: Callable[[], Declarations]) -> Generator[None, None, None]:
+def with_type_args(args: tuple[JustTypeRef, ...], decls: Callable[[], Declarations]) -> Generator[None]:
     token = TYPE_ARGS.set(tuple(RuntimeClass(decls, a.to_var()) for a in args))
     try:
         yield
