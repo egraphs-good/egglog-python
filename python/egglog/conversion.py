@@ -127,7 +127,9 @@ def convert(source: object, target: type[V]) -> V:
     Convert a source object to a target type.
     """
     runtime_target: object = target
-    assert isinstance(runtime_target, RuntimeClass)
+    if not isinstance(runtime_target, RuntimeClass):
+        msg = "convert expects an egglog type as its target"
+        raise TypeError(msg)
     return cast("V", resolve_literal(runtime_target.__egg_tp__, source, runtime_target.__egg_decls_thunk__))
 
 
