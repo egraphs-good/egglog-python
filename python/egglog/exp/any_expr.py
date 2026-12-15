@@ -939,9 +939,3 @@ def any_expr_source(x: AnyExpr) -> str:
     return egraph.extract(res).value
     # egraph.display()
     # return black.format_str(str_res, mode=black.Mode()).strip()
-
-
-x = AnyExpr([42])
-
-
-print(x[0] + 10)
