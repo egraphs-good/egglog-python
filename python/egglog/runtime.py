@@ -49,8 +49,37 @@ __all__ = [
 
 
 UNIT_IDENT = Ident.builtin("Unit")
-UNARY_LIT_IDENTS = {Ident.builtin("i64"), Ident.builtin("f64"), Ident.builtin("Bool"), Ident.builtin("String")}
-LIT_IDENTS = UNARY_LIT_IDENTS | {UNIT_IDENT, Ident.builtin("PyObject")}
+LIT_IDENTS = {Ident.builtin(name) for name in ("Unit", "PyObject", "i64", "f64", "Bool", "String")}
+
+
+def _unary_literal(name: Ident, args: tuple[object, ...], kwargs: dict[str, object]) -> LitDecl | PyObjectDecl:
+    """Check the public constructor signature before choosing the representation sent to egglog."""
+    if not args and "value" in kwargs:
+        args = (kwargs.pop("value"),)
+    if len(args) != 1 or kwargs:
+        raise TypeError(f"{name.name}() takes one argument, value")
+    value = args[0]
+    match name.name, value:
+        case "PyObject", _:
+            try:
+                return PyObjectDecl(cloudpickle.dumps(value))
+            except Exception as e:
+                e.add_note(f"Failed to pickle object of type {type(value)}")
+                raise
+        case "Bool", bool() as b:
+            return LitDecl(b)
+        case "String", str() as text:
+            return LitDecl(text)
+        case "i64", int() as n if not isinstance(n, bool):
+            if not -(2**63) <= n < 2**63:
+                msg = "i64 value outside the signed 64-bit range"
+                raise OverflowError(msg)
+            return LitDecl(n)
+        case "f64", (int() | float()) as number if not isinstance(number, bool):
+            return LitDecl(float(number))
+        case _:
+            raise TypeError(f"Invalid {name.name} literal of type {type(value).__name__}")
+
 
 # All methods which should return NotImplemented if they fail to resolve and are reflected as well
 # From https://docs.python.org/3/reference/datamodel.html#emulating-numeric-types
@@ -286,17 +315,16 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         """
         Create an instance of this kind by calling the __init__ classmethod
         """
-        # If this is a literal type, initializing it with a literal should return a literal
-        if (name := self.__egg_tp__.ident) == Ident.builtin("PyObject"):
-            assert len(args) == 1
-            try:
-                pickled = cloudpickle.dumps(args[0])
-            except Exception as e:
-                e.add_note(f"Failed to pickle object of type {type(args[0])}")
-                raise
-            return RuntimeExpr(
-                self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), PyObjectDecl(pickled)))
-            )
+        name = self.__egg_tp__.ident
+        if name in LIT_IDENTS:
+            if name == UNIT_IDENT:
+                if args or kwargs:
+                    msg = "Unit() takes no arguments"
+                    raise TypeError(msg)
+                literal: LitDecl | PyObjectDecl = LitDecl(None)
+            else:
+                literal = _unary_literal(name, args, kwargs)
+            return RuntimeExpr(self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), literal)))
         if name == Ident.builtin("UnstableFn"):
             assert not kwargs
             fn_arg, *partial_args = args
@@ -320,17 +348,6 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             type_ref = JustTypeRef(Ident.builtin("UnstableFn"), (return_tp, *remaining_arg_types))
             return RuntimeExpr.__from_values__(Declarations.create(self, res), TypedExprDecl(type_ref, value))
 
-        if name in UNARY_LIT_IDENTS:
-            assert len(args) == 1
-            assert isinstance(args[0], int | float | str | bool)
-            return RuntimeExpr(
-                self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), LitDecl(args[0])))
-            )
-        if name == UNIT_IDENT:
-            assert len(args) == 0
-            return RuntimeExpr(
-                self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), LitDecl(None)))
-            )
         fn = RuntimeFunction(self.__egg_decls_thunk__, Thunk.value(InitRef(name)), self.__egg_tp__.to_just())
         return fn(*args, **kwargs)  # type: ignore[arg-type]
 
