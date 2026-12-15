@@ -81,7 +81,7 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: auto
           command: build
-          args: --release --locked --sdist -o dist -i python3.12 python3.13 python3.14 python3.14t
+          args: --release --locked --sdist -o dist -i python3.13 python3.14 python3.14t
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -106,7 +106,7 @@ jobs:
         with:
           manylinux: auto
           command: build
-          args: --release --locked --sdist -o dist -i python3.12 python3.13 python3.14 python3.14t
+          args: --release --locked --sdist -o dist -i python3.13 python3.14 python3.14t
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -119,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12", "3.13", "3.14", "3.14t"]
+        python: ["3.13", "3.14", "3.14t"]
     needs: [bump]
     if: ${{ !cancelled() && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
     steps:
@@ -159,7 +159,6 @@ jobs:
         with:
           # Keep regular 3.14 last so it takes precedence over the free-threaded alias.
           python-version: |
-            3.12
             3.13
             3.14t
             3.14
@@ -171,7 +170,7 @@ jobs:
         with:
           command: build
           target: universal2-apple-darwin
-          args: --release --locked -o dist -i python3.12 python3.13 python3.14 python3.14t
+          args: --release --locked -o dist -i python3.13 python3.14 python3.14t
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
