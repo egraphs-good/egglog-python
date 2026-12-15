@@ -328,10 +328,7 @@ class PrettyContext:
                 return name, name
             case CallDecl(_, _, _):
                 return self._call(decl, parens)
-            case PartialCallDecl(CallDecl(ref, typed_args, bound)):
-                if isinstance(ref, ClassMethodRef) and bound:
-                    fn = f"{JustTypeRef(ref.ident, bound)}.{ref.method_name}"
-                    return f"UnstableFn({', '.join([fn, *map(self, typed_args)])})", "fn"
+            case PartialCallDecl(CallDecl(ref, typed_args, _)):
                 return self._pretty_partial(ref, list(typed_args), parens), "fn"
             case PyObjectDecl(pickled):
                 value = cloudpickle.loads(pickled)
@@ -452,6 +449,7 @@ class PrettyContext:
             l, r = self(args[0]), self(args[1])
             return f"ne({l}).to({r})", "Unit"
         signature = self.decls.get_callable_decl(ref).signature
+
         # Determine how many of the last arguments are defaults, by iterating from the end and comparing the arg with the default
         n_defaults = 0
         # Dont try counting defaults for function application
@@ -483,7 +481,7 @@ class PrettyContext:
             expr_name = None
         res = self._call_inner(ref, args, decl.bound_tp_params, parens)
         expr = (
-            f"{res[0]}({', '.join(self._call_args(res[1], res[2], decl.bound_tp_params))})"
+            (f"{res[0]}({', '.join(self(a, parens=False, unwrap_lit=res[2]) for a in res[1])})")
             if isinstance(res, tuple)
             else res
         )
@@ -492,15 +490,6 @@ class PrettyContext:
             self.statements.append(expr)
             return expr_name, tp_name
         return expr, tp_name
-
-    def _call_args(self, args: list[TypedExprDecl], unwrap_lit: bool, bound: tuple[JustTypeRef, ...]) -> list[str]:
-        # Bare Python callables do not carry enough type information for a generic class.
-        return [
-            f"convert({self(a)}, {a.tp})"
-            if not unwrap_lit and not bound and isinstance(a.expr, PartialCallDecl)
-            else self(a, parens=False, unwrap_lit=unwrap_lit)
-            for a in args
-        ]
 
     def _call_inner(  # noqa: C901, PLR0911, PLR0912
         self,

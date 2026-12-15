@@ -148,7 +148,6 @@ def get_callable_args(x: T, fn: Callable[[Unpack[TS]], T] | None = None) -> tupl
     If a function is provided, it will only return the arguments if the expression is a call
     to that function.
 
-    For collection .of calls, this returns the individual elements, or alternating keys and values for Map.
     Note that recursively calling the arguments is the safe way to walk the expression tree.
     """
     if not isinstance(cast("object", x), RuntimeExpr):
@@ -160,7 +159,7 @@ def get_callable_args(x: T, fn: Callable[[Unpack[TS]], T] | None = None) -> tupl
             if fn is None:
                 return cast("tuple[*TS]", args)
             # Compare functions and classes without considering bound type parameters, so that you can pass
-            # in a binding like Vec[i64].of and match Vec[i64].of(...) or Vec.of(...) calls.
+            # in a binding like Vec[i64] and match Vec[i64](...) or Vec(...) calls.
             if isinstance(cast("object", actual_fn), RuntimeFunction):
                 runtime_actual_fn = cast("RuntimeFunction", actual_fn)
                 if (
