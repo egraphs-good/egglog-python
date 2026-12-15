@@ -318,12 +318,12 @@ def test_frozen_egraph_str_grounding() -> None:
         (Vec.of(i64(2), i64(1)), "Vec.of(i64(2), i64(1))"),
         (Set([i64(2), i64(1)]), "Set.of(i64(2), i64(1))"),
         (MultiSet([i64(1), i64(1)]), "MultiSet.of(i64(1), i64(1))"),
-        (Map({String("a"): i64(1)}), 'Map({String("a"): i64(1)})'),
-        (Map([(i64(1), i64(2)), (i64(1), i64(3))]), "Map([(i64(1), i64(2)), (i64(1), i64(3))])"),
+        (Map({String("a"): i64(1)}), 'Map.of(String("a"), i64(1))'),
+        (Map([(i64(1), i64(2)), (i64(1), i64(3))]), "Map.of(i64(1), i64(2), i64(1), i64(3))"),
         (Vec[i64](), "Vec[i64].of()"),
         (Set[i64](), "Set[i64].of()"),
         (MultiSet[i64](), "MultiSet[i64].of()"),
-        (Map[String, i64](), "Map[String, i64]()"),
+        (Map[String, i64](), "Map[String, i64].of()"),
     ],
 )
 def test_collection_round_trip(expr, expected):
@@ -337,7 +337,7 @@ def test_collection_round_trip(expr, expected):
 
 def test_map_symbolic_key_round_trip():
     expr = Map({A(): i64(1)})
-    assert str(expr) == "Map([(A(), i64(1))])"
+    assert str(expr) == "Map.of(A(), i64(1))"
     assert eval(str(expr)) == expr
     frozen = EGraph(let("x", expr)).freeze()
     # Frozen equality-sort values belong to their original graph.

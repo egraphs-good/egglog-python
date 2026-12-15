@@ -547,10 +547,6 @@ def _generate_class_decls(  # noqa: C901,PLR0912
             msg = f"{cls_ident}.{method_name} Add the @method(...) decorator above @classmethod or @property"
 
             raise ValueError(msg)  # noqa: TRY004
-        if ref == InitRef(Ident.builtin("Map")):
-            signature = FunctionSignature(return_type=decls.get_parameterized_class(cls_ident), var_arg_types=type_vars)
-            decls.set_function_decl(ref, FunctionDecl(signature, builtin=True, egg_name=egg_fn))
-            continue
         special_function_name: SpecialFunctions | None = (
             "fn-partial" if egg_fn == "unstable-fn" else "fn-app" if egg_fn == "unstable-app" else None
         )
@@ -669,8 +665,11 @@ def _fn_decl(  # noqa: C901, PLR0912
 
     if _last_param_variable(params):
         *params, var_arg_param = params
-        # For now, we don't use the variable arg name
-        var_arg_types = (resolve_type_annotation_mutate(decls, hints[var_arg_param.name]),)
+        # Each .of repeats the collection's type parameters: (T,) or (K, V).
+        if isinstance(ref, ClassMethodRef) and ref in COLLECTION_OF_REFS:
+            var_arg_types = decls.get_parameterized_class(ref.ident).args
+        else:
+            var_arg_types = (resolve_type_annotation_mutate(decls, hints[var_arg_param.name]),)
     else:
         var_arg_types = ()
     arg_types = tuple(

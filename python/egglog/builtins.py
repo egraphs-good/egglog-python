@@ -518,12 +518,13 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
     @property
     def value(self) -> dict[T, V]:
         items: list[tuple[T, V]] = []
+        args: tuple[Map[T, V], T, V] | None
         while args := get_callable_args(self, Map.insert):
             self, k, v = args  # noqa: PLW0642
             items.append((k, v))
-        if (base := get_callable_args(self, Map[T, V])) is None:
-            raise ExprValueError(self, "Map(...) or Map.insert(...)")
-        result: dict[T, V] = dict(batched(base, 2))
+        if (base := get_callable_args(self, Map.of)) is None:
+            raise ExprValueError(self, "Map.of(...) or Map.insert(...)")
+        result = dict(cast("Iterable[tuple[T, V]]", batched(base, 2)))
         result.update(reversed(items))
         return result
 
@@ -541,8 +542,13 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
+    if TYPE_CHECKING:
+
+        def __init__(self, items: Mapping[T, V] | Iterable[tuple[T, V]] = (), /, **kwargs: V) -> None: ...
+
     @method(egg_fn="map-of")
-    def __init__(self, items: Mapping[T, V] | Iterable[tuple[T, V]] = (), /, **kwargs: V) -> None: ...
+    @classmethod
+    def of(cls, *items: T | V) -> Map[T, V]: ...
 
     @method(egg_fn="map-empty")
     @classmethod
