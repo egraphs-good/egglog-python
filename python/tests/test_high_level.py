@@ -1257,7 +1257,7 @@ def test_map_fold_generic_negation_callback_is_concretized() -> None:
 
 def test_map_and_set_length_primitives() -> None:
     check_eq(Map[i64, f64].empty().insert(i64(1), f64(2.0)).insert(i64(2), f64(3.0)).length(), i64(2))
-    check_eq(Set(i64(1), i64(2)).length(), i64(2))
+    check_eq(Set([i64(1), i64(2)]).length(), i64(2))
 
 
 def test_unnamed_lambda_returning_builtin_is_eager() -> None:
@@ -1568,12 +1568,12 @@ def test_relation():
 
 def test_variable_args():
     egraph = EGraph()
-    egraph.check(Set(i64(1), i64(2)).contains(i64(1)))
+    egraph.check(Set([i64(1), i64(2)]).contains(i64(1)))
 
 
 def test_generic_sort():
     egraph = EGraph()
-    egraph.check(Set(i64(1), i64(2)).contains(i64(1)))
+    egraph.check(Set([i64(1), i64(2)]).contains(i64(1)))
 
 
 def test_keyword_args():
@@ -1926,6 +1926,30 @@ def test_i64_bounds() -> None:
             i64(n)
 
 
+@pytest.mark.parametrize("cls", [Vec, Set, MultiSet])
+def test_iterable_constructors(cls):
+    items = [i64(2), i64(1)]
+    assert cls(iter(items)) == cls.of(*items)
+    assert cls[i64]() == cls[i64].of()
+    empty = EGraph().extract(cls[i64]())
+    assert eval(str(empty)) == empty
+    assert UnstableFn(cls[i64], items).value() == cls[i64].of(*items)
+
+
+def test_map_constructor():
+    k, v = String("x"), i64(1)
+    m = Map({k: v})
+    expected: Map[String, i64] = Map.of(k, v)
+    assert m == expected
+    with pytest.raises(ExprValueError):
+        _ = m.value
+    extracted = EGraph().extract(m)
+    assert extracted == Map[String, i64].empty().insert(k, v)
+    assert extracted.value == {k: v}
+    with pytest.raises(TypeError, match="alternating"):
+        Map[String, i64].of(k)
+
+
 class TestEval:
     def test_string(self):
         assert String("hi").value == "hi"
@@ -1961,14 +1985,14 @@ class TestEval:
 
     def test_set(self):
         assert EGraph().extract(Set[i64].empty()).value == set()
-        s = Set(i64(1), i64(2))
+        s = Set([i64(1), i64(2)])
         assert s.value == {i64(1), i64(2)}
 
         assert set(s) == {i64(1), i64(2)}
         assert len(s) == 2
         assert i64(1) in s
         assert i64(3) not in s
-        assert list(Set(i64(1), i64(1))) == [i64(1)]
+        assert list(Set([i64(1), i64(1)])) == [i64(1)]
 
     def test_rational(self):
         assert Rational(1, 2).value == Fraction(1, 2)
@@ -1977,7 +2001,7 @@ class TestEval:
 
     def test_vec(self):
         assert Vec[i64].empty().value == ()
-        s = Vec(i64(1), i64(2))
+        s = Vec([i64(1), i64(2)])
         assert s.value == (i64(1), i64(2))
 
         assert list(s) == [i64(1), i64(2)]
@@ -2008,7 +2032,7 @@ class TestEval:
         assert 'Map[Map[String, BigRat], f64].empty().insert(String("x")' not in str(extracted)
 
     def test_multiset(self):
-        assert list(MultiSet(i64(1), i64(1))) == [i64(1), i64(1)]
+        assert list(MultiSet([i64(1), i64(1)])) == [i64(1), i64(1)]
 
     def test_unstable_fn(self):
         class Math(Expr):
@@ -2543,7 +2567,7 @@ class TestCallableValidation:
             return value.length()
 
         with pytest.raises(ValueError, match="Builtin callables cannot have a body"):
-            f(Vec(i64(1)))
+            f(Vec([i64(1)]))
         assert body_calls == 0
 
     def test_generic_builtin_cannot_use_explicit_ruleset(self):
@@ -2553,7 +2577,7 @@ class TestCallableValidation:
         def f(value: Vec[_BuiltinExprT]) -> i64: ...
 
         with pytest.raises(ValueError, match="Builtin callables cannot use an explicit ruleset"):
-            f(Vec(i64(1)))
+            f(Vec([i64(1)]))
 
     def test_primitive_body_cannot_use_merge(self):
         @function(merge=lambda old, new: old)
@@ -2667,7 +2691,7 @@ def test_vec_like_conversion():
     @function
     def my_fn(xs: VecLike[i64, i64Like]) -> Unit: ...
 
-    assert expr_parts(my_fn((1, 2))) == expr_parts(my_fn(Vec(i64(1), i64(2))))
+    assert expr_parts(my_fn((1, 2))) == expr_parts(my_fn(Vec([i64(1), i64(2)])))
     assert expr_parts(my_fn([])) == expr_parts(my_fn(Vec[i64].empty()))
 
 
@@ -2675,7 +2699,7 @@ def test_set_like_conversion():
     @function
     def my_fn(xs: SetLike[i64, i64Like]) -> Unit: ...
 
-    assert expr_parts(my_fn({1, 2})) == expr_parts(my_fn(Set(i64(1), i64(2))))
+    assert expr_parts(my_fn({1, 2})) == expr_parts(my_fn(Set([i64(1), i64(2)])))
     assert expr_parts(my_fn(set())) == expr_parts(my_fn(Set[i64].empty()))
 
 
@@ -3772,10 +3796,10 @@ class TestCustomExtract:
             pytest.param(BigInt(10), id="BigInt"),
             pytest.param(BigRat(1, 2), id="BigRat"),
             pytest.param(PyObject("hi"), id="PyObject"),
-            pytest.param(Vec(i64(1), i64(2)), id="Vec"),
-            pytest.param(Set(i64(1), i64(2)), id="Set"),
+            pytest.param(Vec([i64(1), i64(2)]), id="Vec"),
+            pytest.param(Set([i64(1), i64(2)]), id="Set"),
             pytest.param(Map[i64, String].empty().insert(i64(1), String("hi")), id="Map"),
-            pytest.param(MultiSet(i64(1), i64(1)), id="MultiSet"),
+            pytest.param(MultiSet([i64(1), i64(1)]), id="MultiSet"),
             pytest.param(Pair(i64(1), String("hi")), id="Pair"),
             pytest.param(Maybe[i64].some(i64(1)), id="Maybe some"),
             pytest.param(Maybe[i64].none(), id="Maybe none"),
@@ -3817,7 +3841,7 @@ class TestCustomExtract:
         # cost = 2
         x = i64(10)
         # cost = 3 + 2 = 5
-        xs = Vec(x)
+        xs = Vec([x])
         # cost = 100
         res = E()
         # cost = 1 + 5  = 6
@@ -3861,7 +3885,7 @@ class TestCustomExtract:
         assert list(cast("Map[i64, String]", extracted).value.items()) == list(map_expr.value.items())
 
     def test_vec_container_children_costs_match_python_iteration_order(self):
-        expr = Vec(i64(2), i64(1), i64(3))
+        expr = Vec([i64(2), i64(1), i64(3)])
         extracted, _seen_expr, seen_children_costs = self._capture_container_children_costs(
             expr,
             leaf_cost=self._small_leaf_cost,
@@ -3875,7 +3899,7 @@ class TestCustomExtract:
         assert list(extracted_vec) == [i64(2), i64(1), i64(3)]
 
     def test_set_container_children_costs_match_python_iteration_order(self):
-        expr = Set(i64(2), i64(1), i64(2), i64(3))
+        expr = Set([i64(2), i64(1), i64(2), i64(3)])
         extracted, _seen_expr, seen_children_costs = self._capture_container_children_costs(
             expr,
             leaf_cost=self._small_leaf_cost,
@@ -3889,7 +3913,7 @@ class TestCustomExtract:
         assert list(extracted_set) == [i64(1), i64(2), i64(3)]
 
     def test_multiset_container_children_costs_match_python_iteration_order(self):
-        expr = MultiSet(i64(2), i64(1), i64(2), i64(3))
+        expr = MultiSet([i64(2), i64(1), i64(2), i64(3)])
         extracted, _seen_expr, seen_children_costs = self._capture_container_children_costs(
             expr,
             leaf_cost=self._small_leaf_cost,

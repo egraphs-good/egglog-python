@@ -1643,7 +1643,7 @@ class EGraphState:
                 xs_ = self.egraph.value_to_set(value)
                 (v_tp,) = tp.args
                 return CallDecl(
-                    InitRef(Ident.builtin("Set")),
+                    ClassMethodRef(Ident.builtin("Set"), "of"),
                     tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs_),
                     (v_tp,) if not xs_ else (),
                 )
@@ -1651,7 +1651,7 @@ class EGraphState:
                 xs = self.egraph.value_to_vec(value)
                 (v_tp,) = tp.args
                 return CallDecl(
-                    InitRef(Ident.builtin("Vec")),
+                    ClassMethodRef(Ident.builtin("Vec"), "of"),
                     tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs),
                     (v_tp,) if not xs else (),
                 )
@@ -1659,7 +1659,7 @@ class EGraphState:
                 xs = self.egraph.value_to_multiset(value)
                 (v_tp,) = tp.args
                 return CallDecl(
-                    InitRef(Ident.builtin("MultiSet")),
+                    ClassMethodRef(Ident.builtin("MultiSet"), "of"),
                     tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs),
                     (v_tp,) if not xs else (),
                 )
@@ -1688,7 +1688,7 @@ class EGraphState:
             if signature.semantic_return_type.ident != return_tp.ident:
                 continue
             arg_types = TypeConstraintSolver().infer_arg_types(
-                signature.arg_types, signature.semantic_return_type, signature.var_arg_type, return_tp
+                signature.arg_types, signature.semantic_return_type, signature.var_arg_types, return_tp
             )
             args = tuple(
                 TypedExprDecl(tp, self.value_to_expr(tp, v)) for tp, v in zip(arg_types, partial_args, strict=False)
@@ -1871,7 +1871,7 @@ class FromEggState:
                     bound_args = ()
                 try:
                     arg_types = tcs.infer_arg_types(
-                        signature.arg_types, signature.semantic_return_type, signature.var_arg_type, tp
+                        signature.arg_types, signature.semantic_return_type, signature.var_arg_types, tp
                     )
                     # Include this in try because of iterable
                     a_tp = list(zip(term_args, arg_types, strict=False))
@@ -1880,7 +1880,8 @@ class FromEggState:
                 args = tuple(self.resolve_term(a, tp) for a, tp in a_tp)
                 # Only save bound tp params if needed for inferring return type
                 # this is true if the set of set of type vars in the return are not a subset of those in the args
-                bound_tp_params = () if signature.semantic_return_type.vars.issubset(signature.arg_vars) else bound_args
+                arg_vars = signature.arg_vars if args else set()
+                bound_tp_params = () if signature.semantic_return_type.vars.issubset(arg_vars) else bound_args
                 return CallDecl(callable_ref, args, bound_tp_params)
         raise ValueError(
             f"Could not find callable ref for call {term}. None of these refs matched the types: {possible_callable_refs}"

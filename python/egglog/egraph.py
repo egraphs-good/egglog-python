@@ -514,8 +514,8 @@ def _generate_class_decls(  # noqa: C901,PLR0912
     # Then register each of its methods
     for method_name, method in filtered_namespace:
         is_init = method_name == "__init__"
-        # Don't register the init methods for literals, since those don't use the type checking mechanisms
-        if is_init and cls_ident in LIT_IDENTS:
+        # Don't register the init methods for literals or collections, since those don't use the type checking mechanisms
+        if is_init and cls_ident in LIT_IDENTS | COLLECTION_IDENTS:
             continue
         match method:
             case _WrappedMethod(egg_fn, cost, merge, fn, preserve, mutates, unextractable, subsume, reverse_args):
@@ -665,10 +665,13 @@ def _fn_decl(  # noqa: C901, PLR0912
 
     if _last_param_variable(params):
         *params, var_arg_param = params
-        # For now, we don't use the variable arg name
-        var_arg_type = resolve_type_annotation_mutate(decls, hints[var_arg_param.name])
+        # Map.of takes alternating keys and values.
+        if isinstance(ref, ClassMethodRef) and ref == ClassMethodRef(Ident.builtin("Map"), "of"):
+            var_arg_types = decls.get_parameterized_class(ref.ident).args
+        else:
+            var_arg_types = (resolve_type_annotation_mutate(decls, hints[var_arg_param.name]),)
     else:
-        var_arg_type = None
+        var_arg_types = ()
     arg_types = tuple(
         decls.get_parameterized_class(ref.ident)
         if i == 0 and isinstance(ref, MethodRef | PropertyRef)
@@ -713,7 +716,7 @@ def _fn_decl(  # noqa: C901, PLR0912
     has_body = _function_has_body(fn)
     signature_ = FunctionSignature(
         return_type=None if mutates_first_arg else return_type,
-        var_arg_type=var_arg_type,
+        var_arg_types=var_arg_types,
         arg_types=arg_types,
         arg_names=arg_names,
         arg_defaults=tuple(a.__egg_typed_expr__.expr if a is not None else None for a in arg_defaults),
@@ -2013,7 +2016,7 @@ class EGraph:
             assert isinstance(signature, FunctionSignature), (
                 f"Cannot freeze special callable {callable_ref} with signature {signature}"
             )
-            assert signature.var_arg_type is None, f"Frozen calls do not support var args: {callable_ref}"
+            assert not signature.var_arg_types, f"Frozen calls do not support var args: {callable_ref}"
 
             for row in fn.rows:
                 python_inputs = row.inputs[::-1] if signature.reverse_args else row.inputs

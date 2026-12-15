@@ -4,6 +4,9 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Pass one iterable to `Vec`, `Set` and `MultiSet`, or use `.of` for positional elements, e.g. `Vec(xs)` or `Vec.of(a, b)`.
+  `Map({k: v})` builds `Map.of(k, v)`. Extract it before reading `.value` [#493](https://github.com/egraphs-good/egglog-python/pull/493).
+
 - Keep captured values distinct from parameters of the same name when printing functions [#492](https://github.com/egraphs-good/egglog-python/pull/492).
 - Reject invalid function, conversion and registration arguments consistently with and without `python -O` [#491](https://github.com/egraphs-good/egglog-python/pull/491).
 - Keep literal constructors consistent with their declared types, including `f64(2)` and `value=`, and reject invalid arguments even under `python -O` [#490](https://github.com/egraphs-good/egglog-python/pull/490).

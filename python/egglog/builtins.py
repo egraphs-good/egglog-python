@@ -31,7 +31,7 @@ from .runtime import RuntimeExpr, RuntimeFunction, resolve_type_annotation_mutat
 from .thunk import Thunk
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator, Mapping
 
 
 __all__ = [
@@ -538,6 +538,12 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
+    def __init__(self, items: Mapping[T, V] | Iterable[tuple[T, V]] = (), /) -> None: ...
+
+    @method(egg_fn="map-of")
+    @classmethod
+    def of(cls, *items: T | V) -> Map[T, V]: ...
+
     @method(egg_fn="map-empty")
     @classmethod
     def empty(cls) -> Map[T, V]: ...
@@ -591,15 +597,17 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
     @method(preserve=True)  # type: ignore[prop-decorator]
     @property
     def value(self) -> set[T]:
-        if (args := get_callable_args(self, Set[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, Set.of)
+        if args is not None:
             return set(args)
-        raise ExprValueError(self, "Set(*xs)")
+        raise ExprValueError(self, "Set.of(...)")
 
     __match_args__ = ("value",)
 
     @method(preserve=True)
     def __iter__(self) -> Iterator[T]:
-        if (args := get_callable_args(self, Set[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, Set.of)
+        if args is not None:
             return iter(dict.fromkeys(args))
         return iter(self.value)
 
@@ -611,8 +619,11 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
     @method(egg_fn="set-of")
-    def __init__(self, *args: T) -> None: ...
+    @classmethod
+    def of(cls, *items: T) -> Set[T]: ...
 
     @method(egg_fn="set-empty")
     @classmethod
@@ -646,7 +657,7 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
 converter(
     set,
     Set,
-    lambda t: Set(*(convert(x, get_type_args()[0]) for x in t)) if t else Set[get_type_args()[0]].empty(),  # type: ignore[misc]
+    lambda t: Set(convert(x, get_type_args()[0]) for x in t) if t else Set[get_type_args()[0]].empty(),  # type: ignore[misc]
 )
 
 SetLike: TypeAlias = Set[T] | set[TO]
@@ -661,9 +672,10 @@ class MultiSet(BuiltinExpr, Generic[T], egg_sort="MultiSet"):
     @method(preserve=True)  # type: ignore[prop-decorator]
     @property
     def value(self) -> list[T]:
-        if (args := get_callable_args(self, MultiSet[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, MultiSet.of)
+        if args is not None:
             return list(args)
-        raise ExprValueError(self, "MultiSet")
+        raise ExprValueError(self, "MultiSet.of(...)")
 
     __match_args__ = ("value",)
 
@@ -679,8 +691,11 @@ class MultiSet(BuiltinExpr, Generic[T], egg_sort="MultiSet"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
     @method(egg_fn="multiset-of")
-    def __init__(self, *args: T) -> None: ...
+    @classmethod
+    def of(cls, *items: T) -> MultiSet[T]: ...
 
     @method(egg_fn="multiset-intersection")
     def __and__(self, other: MultiSet[T]) -> MultiSet[T]: ...
@@ -770,7 +785,7 @@ def multiset_fold(f: Callable[[T, T], T], initial: T, xs: MultiSet[T]) -> T: ...
 converter(
     tuple,
     MultiSet,
-    lambda t: MultiSet(*(convert(x, get_type_args()[0]) for x in t)) if t else MultiSet[get_type_args()[0]](),  # type: ignore[operator,misc]
+    lambda t: MultiSet(convert(x, get_type_args()[0]) for x in t) if t else MultiSet[get_type_args()[0]](),  # type: ignore[operator, misc]
 )
 
 MultiSetLike: TypeAlias = MultiSet[T] | tuple[TO, ...]
@@ -1129,9 +1144,10 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
     def value(self) -> tuple[T, ...]:
         if get_callable_args(self, Vec.empty) is not None:
             return ()
-        if (args := get_callable_args(self, Vec[T])) is not None:
+        args: tuple[T, ...] | None = get_callable_args(self, Vec.of)
+        if args is not None:
             return args
-        raise ExprValueError(self, "Vec(*xs) or Vec.empty()")
+        raise ExprValueError(self, "Vec.of(...) or Vec.empty()")
 
     __match_args__ = ("value",)
 
@@ -1147,8 +1163,11 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
     @method(egg_fn="vec-of")
-    def __init__(self, *args: T) -> None: ...
+    @classmethod
+    def of(cls, *items: T) -> Vec[T]: ...
 
     @method(egg_fn="vec-empty")
     @classmethod
@@ -1192,7 +1211,7 @@ for sequence_type in (list, tuple):
     converter(
         sequence_type,
         Vec,
-        lambda t: Vec(*(convert(x, get_type_args()[0]) for x in t)) if t else Vec[get_type_args()[0]].empty(),  # type: ignore[misc]
+        lambda t: Vec(convert(x, get_type_args()[0]) for x in t) if t else Vec[get_type_args()[0]].empty(),  # type: ignore[misc]
     )
 
 VecLike: TypeAlias = Vec[T] | tuple[TO, ...] | list[TO]

@@ -68,12 +68,12 @@ class TestTupleInt:
         @function
         def f(x: TupleIntLike) -> TupleInt: ...
 
-        assert expr_parts(f((1, 2))) == expr_parts(f(TupleInt(Vec(Int(1), Int(2)))))
+        assert expr_parts(f((1, 2))) == expr_parts(f(TupleInt(Vec([Int(1), Int(2)]))))
 
     def test_cons_to_vec(self):
         check_eq(
             TupleInt(()).append(2),
-            TupleInt(Vec(Int(2))),
+            TupleInt(Vec([Int(2)])),
             array_api_schedule,
             add_second=False,
         )
@@ -97,10 +97,10 @@ class TestTupleInt:
         )
 
     def test_not_contains_example(self):
-        check_eq(TupleInt(Vec(Int(0), Int(1))).contains(Int(3)), FALSE, array_api_schedule)
+        check_eq(TupleInt(Vec([Int(0), Int(1)])).contains(Int(3)), FALSE, array_api_schedule)
 
     def test_contains_example(self):
-        check_eq(TupleInt(Vec(Int(0), Int(3))).contains(Int(3)), TRUE, array_api_schedule)
+        check_eq(TupleInt(Vec([Int(0), Int(3)])).contains(Int(3)), TRUE, array_api_schedule)
 
     def test_filter_append(self):
         check_eq(
@@ -111,7 +111,7 @@ class TestTupleInt:
         )
 
     def test_filter_range(self):
-        check_eq(TupleInt.range(4).filter(is_even), TupleInt(Vec(Int(0), Int(2))), array_api_schedule)
+        check_eq(TupleInt.range(4).filter(is_even), TupleInt(Vec([Int(0), Int(2)])), array_api_schedule)
 
     def test_filter_lambda_length(self):
         with set_current_ruleset(array_api_ruleset):
@@ -158,10 +158,10 @@ class TestNDArray:
     def test_other(self):
         _NDArray_1 = NDArray.var("y")
         assume_dtype(_NDArray_1, DType.int64)
-        assume_shape(_NDArray_1, TupleInt(Vec(Int(150))))
+        assume_shape(_NDArray_1, TupleInt(Vec([Int(150)])))
         assume_value_one_of(
             _NDArray_1,
-            TupleValue(Vec(Value.from_int(Int(0)), Value.from_int(Int(1)), Value.from_int(Int(2)))),
+            TupleValue(Vec([Value.from_int(Int(0)), Value.from_int(Int(1)), Value.from_int(Int(2))])),
         )
         res = (
             any(

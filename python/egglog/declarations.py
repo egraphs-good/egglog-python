@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
-from itertools import chain, repeat
+from itertools import chain, cycle
 from threading import RLock
 from typing import (
     TYPE_CHECKING,
@@ -789,7 +789,7 @@ class FunctionSignature:
     arg_defaults: tuple[ExprDecl | None, ...] = ()
     # If None, then the first arg is mutated and returned
     return_type: TypeOrVarRef | None = None
-    var_arg_type: TypeOrVarRef | None = None
+    var_arg_types: tuple[TypeOrVarRef, ...] = ()
     # Whether to reverse args when emitting to egglog
     reverse_args: bool = False
 
@@ -810,10 +810,8 @@ class FunctionSignature:
         Returns all type variables in the argument types.
         """
         vars = set[TypeVarRef]()
-        for arg in self.arg_types:
+        for arg in self.arg_types + self.var_arg_types:
             vars.update(arg.vars)
-        if self.var_arg_type:
-            vars.update(self.var_arg_type.vars)
         return vars
 
     @property
@@ -821,7 +819,7 @@ class FunctionSignature:
         """
         Returns all argument types, including var args.
         """
-        return chain(self.arg_types, (repeat(self.var_arg_type) if self.var_arg_type else []))
+        return chain(self.arg_types, cycle(self.var_arg_types))
 
 
 @dataclass(frozen=True)

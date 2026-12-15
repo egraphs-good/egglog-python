@@ -151,8 +151,8 @@ If we think of primitives as opaque values, what if we want to contain a primiti
 a `Vec` type that contains a number of items. To define such a type in Rust, we need the above properties around hashing
 and equality, but we also need to make sure it respects congruence. Congruence is the property where if you have
 two expression `f(a)` and `f(b)` in the e-graph, and then you make `a == b`, then `f(a)` should also equal `f(b)`. We want
-this same property to hold for something like a vector, so if you have `Vec(a, c)` and `Vec(b, c)` in the e-graph, and you make `a == b`,
-then these two vecs should also be equal `Vec(a, c) == Vec(b, c)`.
+this same property to hold for something like a vector, so if you have `Vec([a, c])` and `Vec([b, c])` in the e-graph, and you make `a == b`,
+then these two vecs should also be equal `Vec([a, c]) == Vec([b, c])`.
 
 Egglog's container primitives implement an internal rebuilding operation. The backend calls it whenever it renormalizes
 the e-graph to preserve congruence; there is no public Python `.rebuild()` method. Rebuilding is deferred so it does not run
@@ -181,23 +181,23 @@ We can write this in the Python bindings like so:
 def sum_(xs: MultiSet[Num]) -> Num: ...
 ```
 
-Now if we construct `sum_(MultiSet(a, b))` this will be equal to `sum_(MultiSet(b, a))` due to the implementation of multiset b
+Now if we construct `sum_(MultiSet([a, b]))` this will be equal to `sum_(MultiSet([b, a]))` due to the implementation of multiset b
 being order insensitive:
 
 ```{code-cell} python
 egraph = EGraph()
 x = Num.var("x")
 y = Num.var("y")
-z = egraph.let("z", sum_(MultiSet(x, y)))
-egraph.check(z == sum_(MultiSet(y, x)))
+z = egraph.let("z", sum_(MultiSet([x, y])))
+egraph.check(z == sum_(MultiSet([y, x])))
 ```
 
 The backend rebuilding described above also maintains congruence. If we now union `x` with `y`,
-the sum will reflect this to become `sum_(MultiSet(x, x))`:
+the sum will reflect this to become `sum_(MultiSet([x, x]))`:
 
 ```{code-cell} python
 egraph.register(union(x).with_(y))
-egraph.check(z == sum_(MultiSet(x, x)))
+egraph.check(z == sum_(MultiSet([x, x])))
 ```
 
 So we can see here we can represent a whole set of equal summations only with one multiset, instead of having to add
@@ -212,7 +212,7 @@ instead of binary addition:
 
 ```{code-cell} python
 egraph = EGraph()
-new_expr = egraph.let("new_expr", sum_(MultiSet(Num(2), a, b, b, Num(3))))
+new_expr = egraph.let("new_expr", sum_(MultiSet([Num(2), a, b, b, Num(3)])))
 ```
 
 One way to think about a constant folding rule would be to  "Look for a sum that contains two constant numbers,
@@ -256,7 +256,7 @@ def constant_fold_index(xs: MultiSet[Num], i: i64, k: i64):
 
 
 egraph = EGraph()
-new_expr = egraph.let("new_expr", sum_(MultiSet(Num(2), a, b, b, Num(3))))
+new_expr = egraph.let("new_expr", sum_(MultiSet([Num(2), a, b, b, Num(3)])))
 egraph.saturate(constant_fold_index)
 egraph.extract(new_expr)
 ```
@@ -314,7 +314,7 @@ def constant_fold_sum(xs: MultiSet[Num]):
 
 
 egraph = EGraph()
-new_expr = egraph.let("new_expr", sum_(MultiSet(Num(2), a, b, b, Num(3))))
+new_expr = egraph.let("new_expr", sum_(MultiSet([Num(2), a, b, b, Num(3)])))
 egraph.saturate(set_get_i64.saturate() + constant_fold_sum.saturate())
 egraph.extract(new_expr)
 ```
@@ -508,7 +508,7 @@ def get_monomial(x: Value) -> MultiSet[Value]:
     """
     Will be defined on all polynomials with exactly one monomial created in `to_polynomial_ruleset`:
 
-        get_monomial(polynomial(MultiSet(xs))) => xs
+        get_monomial(polynomial(MultiSet([xs]))) => xs
     """
 
 
@@ -517,7 +517,7 @@ def get_sole_polynomial(xs: MultiSet[Value]) -> MultiSet[MultiSet[Value]]:
     """
     Will be defined on all monomials that contain a single polynomial created in `to_polynomial_ruleset`:
 
-        get_sole_polynomial(MultiSet(polynomial(xss))) => xss
+        get_sole_polynomial(MultiSet([polynomial(xss)])) => xss
     """
 
 
@@ -533,20 +533,20 @@ def to_polynomial_ruleset(
 ):
     yield rule(
         eq(n3).to(n1 + n2),
-        eq(mss).to(MultiSet(MultiSet(n1), MultiSet(n2))),
+        eq(mss).to(MultiSet([MultiSet([n1]), MultiSet([n2])])),
         name="add",
     ).then(
         union(n3).with_(polynomial(mss)),
-        set_(get_sole_polynomial(MultiSet(polynomial(mss)))).to(mss),
+        set_(get_sole_polynomial(MultiSet([polynomial(mss)]))).to(mss),
         delete(n1 + n2),
     )
     yield rule(
         eq(n3).to(n1 * n2),
-        eq(ms).to(MultiSet(n1, n2)),
+        eq(ms).to(MultiSet([n1, n2])),
         name="mul",
     ).then(
-        union(n3).with_(polynomial(MultiSet(ms))),
-        set_(get_monomial(polynomial(MultiSet(ms)))).to(ms),
+        union(n3).with_(polynomial(MultiSet([ms]))),
+        set_(get_monomial(polynomial(MultiSet([ms])))).to(ms),
         delete(n1 * n2),
     )
     yield rule(
@@ -555,14 +555,14 @@ def to_polynomial_ruleset(
         eq(ms).to(MultiSet.single(n1, i)),
         name="pow",
     ).then(
-        union(n3).with_(polynomial(MultiSet(ms))),
-        set_(get_monomial(polynomial(MultiSet(ms)))).to(ms),
+        union(n3).with_(polynomial(MultiSet([ms]))),
+        set_(get_monomial(polynomial(MultiSet([ms])))).to(ms),
         delete(n1**i),
     )
 ```
 
 When applying this ruleset we will replace binary operations with multiset values, but they will be unnecessarily
-nested. For example, we might end up with a term like `polynomial(MultiSet(MultiSet(polynomial(xs))))`, which should be replaced
+nested. For example, we might end up with a term like `polynomial(MultiSet([MultiSet([polynomial(xs)])]))`, which should be replaced
 with just `polynomial(xs)`. We define two additional rules and register them on the same ruleset:
 
 ```python
@@ -582,7 +582,7 @@ def _flatten_polynomial_rules(
     ).then(
         union(n1).with_(polynomial(mss1)),
         delete(polynomial(mss)),
-        set_(get_sole_polynomial(MultiSet(polynomial(mss1)))).to(mss1),
+        set_(get_sole_polynomial(MultiSet([polynomial(mss1)]))).to(mss1),
     )
     yield rule(
         eq(n1).to(polynomial(mss)),
@@ -593,7 +593,7 @@ def _flatten_polynomial_rules(
     ).then(
         union(n1).with_(polynomial(mss1)),
         delete(polynomial(mss)),
-        set_(get_sole_polynomial(MultiSet(polynomial(mss1)))).to(mss1),
+        set_(get_sole_polynomial(MultiSet([polynomial(mss1)]))).to(mss1),
     )
 ```
 
@@ -667,7 +667,7 @@ def factor_ruleset(
         name="factor",
     ).then(
         # factor * polynomial(divided) + remainder
-        union(n).with_(polynomial(MultiSet(factor.insert(polynomial(divided))) + remainder)),
+        union(n).with_(polynomial(MultiSet([factor.insert(polynomial(divided))]) + remainder)),
         delete(polynomial(mss)),
     )
 ```
@@ -726,7 +726,7 @@ to never saturating:
 ```
 
 Instead, if we represented this as a product of a multiset, we could simply have a rule that looked for a zero element
-in the multiset and replaced that with zero. Then there would be no associativity needed, and so no chance for this to blow up. A `product(MultiSet(...))`
+in the multiset and replaced that with zero. Then there would be no associativity needed, and so no chance for this to blow up. A `product(MultiSet([...]))`
 operation can handle associativity and commutativity while backend rebuilding handles merges.
 
 When I asked on the EGraph's Zulip for more examples, Sophia B also [shared another example with me](https://egraphs.zulipchat.com/#narrow/channel/328972-general/topic/A.2FC.20Blowup.20Example/near/573091425). If you have the rule `f(a + b) + 1 = f(a) + f(b)` plus A/C, you can derive equalities like `f(x) + (f(y) + f(z)) = f(x + (y + z)) + 2`, but it can take a large number of nodes.

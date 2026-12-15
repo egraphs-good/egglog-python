@@ -455,7 +455,7 @@ class PrettyContext:
         # Dont try counting defaults for function application
         if isinstance(signature, FunctionSignature):
             for arg, default in zip(
-                reversed(args), reversed(signature.arg_defaults), strict=not signature.var_arg_type
+                reversed(args), reversed(signature.arg_defaults), strict=not signature.var_arg_types
             ):
                 if arg.expr != default:
                     break

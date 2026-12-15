@@ -14,11 +14,11 @@ from __future__ import annotations
 import itertools
 import operator
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import InitVar, dataclass, field, replace
 from functools import partial
 from inspect import Parameter, Signature
-from typing import TYPE_CHECKING, Any, TypeVar, Union, assert_never, cast, get_args, get_origin
+from typing import Any, TypeVar, Union, assert_never, cast, get_args, get_origin
 
 import cloudpickle
 
@@ -27,13 +27,10 @@ from .pretty import *
 from .thunk import Thunk
 from .type_constraint_solver import *
 
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-
 __all__ = [
     "ALWAYS_MUTATES_SELF",
     "ALWAYS_PRESERVED",
+    "COLLECTION_IDENTS",
     "DUMMY_VALUE",
     "LIT_IDENTS",
     "NUMERIC_BINARY_METHODS",
@@ -49,6 +46,7 @@ __all__ = [
 
 
 UNIT_IDENT = Ident.builtin("Unit")
+COLLECTION_IDENTS = {Ident.builtin(name) for name in ("Vec", "Set", "MultiSet", "Map")}
 LIT_IDENTS = {Ident.builtin(name) for name in ("Unit", "PyObject", "i64", "f64", "Bool", "String")}
 
 
@@ -311,11 +309,21 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         if len(self.__egg_tp__.args) != len(desired_args):
             raise ValueError(f"Expected {desired_args} type args, got {len(self.__egg_tp__.args)}")
 
+    def _collection_args(self, items: object = (), /) -> tuple[object, ...]:
+        if isinstance(items, RuntimeExpr) or not isinstance(items, Iterable):
+            raise TypeError(f"Expected an iterable. Use {self}.of for individual items.")
+        if self.__egg_tp__.ident == Ident.builtin("Map"):
+            pairs = items.items() if isinstance(items, Mapping) else items
+            return tuple(item for k, v in pairs for item in (k, v))
+        return tuple(items)
+
     def __call__(self, *args: object, **kwargs: object) -> RuntimeExpr | None:
         """
         Create an instance of this kind by calling the __init__ classmethod
         """
         name = self.__egg_tp__.ident
+        if name in COLLECTION_IDENTS:
+            return cast("RuntimeFunction", self.of)(*self._collection_args(*args, **kwargs))
         if name in LIT_IDENTS:
             if name == UNIT_IDENT:
                 if args or kwargs:
@@ -329,8 +337,10 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             if not args or kwargs:
                 msg = "UnstableFn expects a function followed by positional arguments"
                 raise TypeError(msg)
-            fn_arg, *partial_args = args
-            del args
+            fn_arg, partial_args = args[0], args[1:]
+            if isinstance(fn_arg, RuntimeClass) and fn_arg.__egg_tp__.ident in COLLECTION_IDENTS:
+                partial_args = fn_arg._collection_args(*partial_args)
+                fn_arg = fn_arg.of
             # Assumes we don't have types set for UnstableFn w/ generics, that they have to be inferred
 
             # 1. Call it with the partial args, and use untyped vars for the rest of the args
@@ -596,7 +606,10 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
             bound_tp_params = self.__egg_bound__.args
         else:
             bound_tp_params = ()
-        assert (operator.ge if signature.var_arg_type else operator.eq)(len(args), len(signature.arg_types))
+        assert (operator.ge if signature.var_arg_types else operator.eq)(len(args), len(signature.arg_types))
+        if signature.var_arg_types and (len(args) - len(signature.arg_types)) % len(signature.var_arg_types):
+            msg = "Expected alternating keys and values"
+            raise TypeError(msg)
         # Hack to allow being explicit on function types when casting. # noqa: FIX004
         for _fn_tp in _egg_function_types or ():
             try:
@@ -681,7 +694,7 @@ def to_py_signature(sig: FunctionSignature, decls: Declarations, optional_args: 
         )
         for n, d, t in zip(sig.arg_names, sig.arg_defaults, sig.arg_types, strict=True)
     ]
-    if isinstance(sig, FunctionSignature) and sig.var_arg_type is not None:
+    if isinstance(sig, FunctionSignature) and sig.var_arg_types:
         parameters.append(Parameter("__rest", Parameter.VAR_POSITIONAL))
     return Signature(parameters)
 
