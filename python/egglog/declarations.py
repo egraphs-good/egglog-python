@@ -6,7 +6,7 @@ We separate it it into two pieces, the references the declarations, so that we c
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import cache, cached_property
 from itertools import chain, repeat
 from threading import RLock
@@ -29,7 +29,7 @@ from weakref import WeakValueDictionary
 from .bindings import Value
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
 
 __all__ = [
@@ -857,7 +857,7 @@ def is_callable_decl_constructor(decls: Declarations, decl: CallableDecl) -> boo
 class UnboundVarDecl:
     name: str
     egg_name: str | None = None
-    # Distinguish lambda parameters from surrounding names until captures are known.
+    # Two lambdas can both bind an i64 named x. This ID only lasts until we assign positions.
     binding: int | None = field(default=None, repr=False)
 
 
@@ -942,10 +942,6 @@ class CallDecl(metaclass=_CallDeclMeta):
             cls._args_to_value[normalized_args] = res
             return res
 
-    def __reduce__(self) -> tuple[type[Self], tuple[CallableRef, tuple[TypedExprDecl, ...], tuple[JustTypeRef, ...]]]:
-        # Copying and unpickling must go through the pool with the full constructor key.
-        return type(self), (self.callable, self.args, self.bound_tp_params)
-
     def __post_init__(self) -> None:
         if self.bound_tp_params and not isinstance(self.callable, ClassMethodRef | InitRef):
             msg = "Cannot bind type parameters to a non-class method callable."
@@ -980,9 +976,8 @@ class PartialCallDecl:
 
 @dataclass(frozen=True)
 class GetCostDecl:
-    # Keep the call intact so traversing nested cost lookups uses the same
-    # sharing and cached hash as an ordinary call.
-    call: CallDecl
+    callable: CallableRef
+    args: tuple[TypedExprDecl, ...]
 
 
 @dataclass(frozen=True)
@@ -1020,45 +1015,55 @@ class TypedExprDecl:
         return l
 
 
-def _postorder(root: TypedExprDecl) -> Iterator[TypedExprDecl]:
-    """Visit children before parents once per expression. Nested lambdas have their own binders."""
-    seen: set[TypedExprDecl] = set()
-    stack = [(root, False)]
-    while stack:
-        node, ready = stack.pop()
-        if node in seen:
-            continue
-        call = node.expr.call if isinstance(node.expr, (PartialCallDecl, GetCostDecl)) else node.expr
-        if not ready and isinstance(call, CallDecl) and call.args:
-            stack.append((node, True))
-            stack.extend((arg, False) for arg in reversed(call.args))
-            continue
-        seen.add(node)
-        yield node
-
-
 def replace_typed_expr(typed_expr: TypedExprDecl, replacements: Mapping[TypedExprDecl, TypedExprDecl]) -> TypedExprDecl:
-    """Rewrite once per expression. Interned calls can acquire equal argument wrappers during substitution."""
-    result: dict[TypedExprDecl, TypedExprDecl] = {}
-    for node in _postorder(typed_expr):
-        call = node.expr.call if isinstance(node.expr, (PartialCallDecl, GetCostDecl)) else node.expr
-        if node in replacements:
-            value = replacements[node]
-        elif isinstance(call, CallDecl) and any(result[a] is not a for a in call.args):
-            args = tuple(result[a] for a in call.args)
-            if isinstance(node.expr, (PartialCallDecl, GetCostDecl)):
-                value = TypedExprDecl(node.tp, replace(node.expr, call=replace(call, args=args)))
-            else:
-                value = TypedExprDecl(node.tp, replace(call, args=args))
+    """
+    Replace all the typed expressions in the given typed expression with the replacements.
+    """
+    # keep track of the traversed expressions for memoization
+    traversed: dict[TypedExprDecl, TypedExprDecl] = {}
+
+    def _inner(typed_expr: TypedExprDecl) -> TypedExprDecl:
+        if typed_expr in traversed:
+            return traversed[typed_expr]
+        if typed_expr in replacements:
+            res = replacements[typed_expr]
         else:
-            value = node
-        result[node] = value
-    return result[typed_expr]
+            match typed_expr.expr:
+                case CallDecl(callable, args, bound_tp_params) | PartialCallDecl(
+                    CallDecl(callable, args, bound_tp_params)
+                ):
+                    new_args = tuple(_inner(a) for a in args)
+                    call_decl = CallDecl(callable, new_args, bound_tp_params)
+                    res = TypedExprDecl(
+                        typed_expr.tp,
+                        call_decl if isinstance(typed_expr.expr, CallDecl) else PartialCallDecl(call_decl),
+                    )
+                case _:
+                    res = typed_expr
+        traversed[typed_expr] = res
+        return res
+
+    return _inner(typed_expr)
 
 
-def collect_unbound_vars(typed_expr: TypedExprDecl) -> Iterator[TypedExprDecl]:
-    """Unique variables in first-use order, which determines the closure's capture slots."""
-    return (node for node in _postorder(typed_expr) if isinstance(node.expr, UnboundVarDecl))
+def collect_unbound_vars(typed_expr: TypedExprDecl) -> list[TypedExprDecl]:
+    """Keep first-use order so converting the same closure gives it the same capture positions."""
+    seen = set[TypedExprDecl]()
+    unbound_vars: list[TypedExprDecl] = []
+
+    def visit(typed_expr: TypedExprDecl) -> None:
+        if typed_expr in seen:
+            return
+        seen.add(typed_expr)
+        match typed_expr.expr:
+            case CallDecl(_, args) | PartialCallDecl(CallDecl(_, args)):
+                for arg in args:
+                    visit(arg)
+            case UnboundVarDecl(_):
+                unbound_vars.append(typed_expr)
+
+    visit(typed_expr)
+    return unbound_vars
 
 
 ##

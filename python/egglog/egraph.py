@@ -1861,10 +1861,12 @@ class EGraph:
         callback_values = self._cost_callback_values
         in_cost_model_callback = callback_values is not None
         if in_cost_model_callback:
-            if isinstance(typed_expr.expr, CallDecl):
-                table_is_registered = typed_expr.expr.callable in self._state.callable_ref_to_egg_fn
-            else:
-                table_is_registered = typed_expr.expr.call.callable in self._state.cost_table_names
+            ref = typed_expr.expr.callable
+            table_is_registered = (
+                ref in self._state.callable_ref_to_egg_fn
+                if isinstance(typed_expr.expr, CallDecl)
+                else ref in self._state.cost_table_names
+            )
             if not table_is_registered:
                 msg = "Tables queried by cost-model callbacks must be registered before extraction starts"
                 raise ValueError(msg)
@@ -2901,7 +2903,7 @@ def get_cost(expr: BaseExpr) -> i64:
         "i64",
         RuntimeExpr.__from_values__(
             runtime_expr.__egg_decls__,
-            TypedExprDecl(JustTypeRef(Ident.builtin("i64")), GetCostDecl(expr_decl)),
+            TypedExprDecl(JustTypeRef(Ident.builtin("i64")), GetCostDecl(expr_decl.callable, expr_decl.args)),
         ),
     )
 
