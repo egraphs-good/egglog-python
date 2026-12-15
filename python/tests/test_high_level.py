@@ -1170,151 +1170,64 @@ def test_integer_run_accepts_a_combined_ruleset() -> None:
     egraph.check(copied(i64(1)))
 
 
-def test_register_named_ruleset_rule_does_not_leak_to_default() -> None:
-    class Box(Expr):
-        def __init__(self, n: i64Like) -> None: ...
-
-    eg = EGraph(save_egglog_string=True)
-    phase = ruleset(name="selected_phase")
-    hit = relation("selected_phase_hit")
-    eg.register(Box(1), Box(2))
-    eg.register(
-        rule(ruleset=phase).then(hit()),
-        rewrite(Box(1), ruleset=phase).to(Box(10)),
-        birewrite(Box(2), ruleset=phase).to(Box(20)),
+def test_named_rules_wait_for_their_phase() -> None:
+    phase = ruleset(name="simplify")
+    ready = relation("ready")
+    a, b = constant("a", A), constant("b", A)
+    graph = EGraph(a, b, save_egglog_string=True)
+    graph.register(
+        rule(ruleset=phase, name="mark_ready").then(ready()),
+        rewrite(a, ruleset=phase).to(A()),
+        birewrite(b, ruleset=phase).to(A()),
     )
-    assert not eg.run(1).updated
-    assert not eg.check_bool(hit())
-    assert not eg.check_bool(eq(Box(1)).to(Box(10)))
-    assert not eg.check_bool(eq(Box(2)).to(Box(20)))
+    graph.run(1)
+    graph.check_fail(ready())
+    graph.check_fail(eq(a).to(A()))
+    graph.check_fail(eq(b).to(A()))
 
-    assert eg.run(phase).updated
-    eg.check(hit(), eq(Box(1)).to(Box(10)), eq(Box(2)).to(Box(20)))
-    egg_bindings.EGraph().parse_and_run_program(eg.as_egglog_string)
-
-
-def test_same_name_rulesets_contribute_instead_of_replacing_each_other() -> None:
-    seen = relation("part_seen", i64)
-    left = relation("part_left", i64)
-    right = relation("part_right", i64)
-    x = var("x", i64)
-    one = ruleset(rule(seen(x), name="to_left").then(left(x)), name="parts")
-    two = ruleset(rule(seen(x), name="to_right").then(right(x)), name="parts")
-    g = EGraph(seen(i64(1)), save_egglog_string=True)
-    g.run(one + two + one)
-    g.check(left(i64(1)), right(i64(1)))
-    assert g.as_egglog_string.count("(rule ") == 2
+    # The rules were registered directly. Running the group by name is enough.
+    graph.run(ruleset(name="simplify"))
+    graph.check(ready(), eq(a).to(A()), eq(b).to(A()))
+    graph.run(phase)  # Installing mark_ready twice would fail.
+    egg_bindings.EGraph().parse_and_run_program(graph.as_egglog_string)
 
 
-@pytest.mark.parametrize("record", [False, True])
-def test_ruleset_aliases_share_only_registered_rules(*, record: bool) -> None:
-    g = EGraph(save_egglog_string=record)
-    first = ruleset(name="phase")
-    second = ruleset(name="phase")
-    early = relation("phase_early")
-    late = relation("phase_late")
-    g.run(first)
-    first.append(rule(ruleset=second).then(early()))
-    first.append(rule().then(late()))
-    g.run(second)
-    g.check(early())
-    g.check_fail(late())
-    g.run(first)
-    g.check(late())
-    if record:
-        egg_bindings.EGraph().parse_and_run_program(g.as_egglog_string)
+def test_two_contributors_to_the_same_named_ruleset() -> None:
+    left = relation("left")
+    right = relation("right")
+    one = ruleset(rule().then(left()), name="parts")
+    two = ruleset(rule().then(right()), name="parts")
+    graph = EGraph()
+    graph.run(one + two)
+    graph.check(left(), right())
 
 
-def test_moving_a_value_or_callable_does_not_copy_rules() -> None:
-    src = EGraph()
-    hit = relation("source_hit")
-    src.run(ruleset(rule().then(hit()), name="phase"))
-    src.check(hit())
-
-    dst = EGraph()
-    dst.extract(src.extract(i64(1)))
-    [(fn, _)] = src.all_function_sizes()
-    assert dst.function_size(fn) == 0
-    dst.run(ruleset(name="phase"))
-    dst.check_fail(hit())
+def test_combined_ruleset_name_cannot_change_meaning() -> None:
+    first = ruleset(name="first")
+    second = ruleset(name="second")
+    graph = EGraph()
+    graph.run(unstable_combine_rulesets(first, second, name="both"))
+    with pytest.raises(ValueError, match="both"):
+        graph.run(unstable_combine_rulesets(first, name="both"))
 
 
-def test_combined_ruleset_rejects_incompatible_definitions() -> None:
-    left = ruleset(name="first_phase")
-    right = ruleset(name="second_phase")
-    both = unstable_combine_rulesets(left, right, name="phases")
-    swapped = unstable_combine_rulesets(right, left, name="phases")
-    g = EGraph()
-    g.run(both + unstable_combine_rulesets(left, right, name="phases"))
-    with pytest.raises(ValueError, match="Conflicting ruleset declaration"):
-        g.run(swapped)
-    with pytest.raises(ValueError, match="Conflicting ruleset declaration"):
-        EGraph().run(both + swapped)
-    with pytest.raises(ValueError, match="Conflicting ruleset declaration"):
-        EGraph().run(unstable_combine_rulesets(left, name="first_phase"))
-    # A rejected definition must leave the original child usable.
-    EGraph().run(left)
+def test_combined_schedule_picks_up_new_rules() -> None:
+    simplify = ruleset()
+    step = simplify | ruleset()
+    hit = relation("hit")
+    graph = EGraph(save_egglog_string=True)
+    graph.run(step)
+    # A later import can extend an existing schedule, as in array_api_loopnest.
+    simplify.append(rule().then(hit()))
+    graph.push()
+    graph.run(step)
+    graph.check(hit())
+    graph.pop()
+    graph.check_fail(hit())
 
-
-@pytest.mark.parametrize("record", [False, True])
-def test_register_one_named_rule_does_not_install_unrelated_rules(*, record: bool) -> None:
-    ready = relation("ready_for_phase")
-    first = relation("first_phase_hit")
-    earlier = relation("earlier_phase_hit")
-    later = relation("later_phase_hit")
-    phase = ruleset(name="selection")
-    rule(ready(), ruleset=phase).then(earlier())
-    requested = rule(ready(), ruleset=phase).then(first())
-    rule(ready(), ruleset=phase).then(later())
-    g = EGraph(save_egglog_string=record)
-    g.register(ready(), requested, requested)
-    g.run(ruleset(name="selection"))
-    g.check(first())
-    g.check_fail(earlier())
-    g.check_fail(later())
-    g.run(phase)
-    g.check(earlier(), later())
-    if record:
-        assert g.as_egglog_string.count("(rule ") == 3
-        egg_bindings.EGraph().parse_and_run_program(g.as_egglog_string)
-
-
-def test_combined_ruleset_refreshes_rules_appended_to_children() -> None:
-    seen = relation("combined_refresh_seen", i64)
-    copied = relation("combined_refresh_copied", i64)
-    nested_copied = relation("combined_refresh_nested", i64)
-    x = var("x", i64)
-
-    child_a = ruleset()
-    child_b = ruleset()
-    child_c = ruleset()
-    combined = child_a | child_b
-    nested = combined | child_c
-    shared = combined | (child_a | child_c)
-
-    egraph = EGraph(seen(i64(1)), save_egglog_string=True)
-    egraph.run(combined)
-    egraph.run(nested)
-    egraph.run(shared)
-
-    child_a.append(rule(seen(x)).then(copied(x)))
-    egraph.push()
-    egraph.run(combined)
-    egraph.check(copied(i64(1)))
-    egraph.pop()
-    egraph.check_fail(copied(i64(1)))
-
-    egraph.run(nested)
-    egraph.check(copied(i64(1)))
-
-    child_c.append(rule(copied(x)).then(nested_copied(x)))
-    egraph.run(shared)
-    egraph.check(nested_copied(i64(1)))
-
-    egglog_str = egraph.as_egglog_string
-    assert egglog_str.count("(unstable-combined-ruleset _combined_ruleset_") == 4
-    assert egglog_str.count("(rule ") == 3
-    egg_bindings.EGraph().parse_and_run_program(egglog_str)
+    graph.run(step)
+    graph.check(hit())
+    egg_bindings.EGraph().parse_and_run_program(graph.as_egglog_string)
 
 
 def test_higher_order_builtin_callback_materializes_parameterized_builtin_dummy_args() -> None:

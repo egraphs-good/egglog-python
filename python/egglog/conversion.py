@@ -45,11 +45,13 @@ def converter(from_type: type[T], to_type: type[V], fn: Callable[[T], V], cost: 
     """
     Register a converter from a Python or egglog type to an egglog type.
 
-    For each target, converters on the source's method resolution order take
-    precedence. Otherwise the cheapest matching virtual base wins. Equal costs
-    keep the first registration. Binary operators minimize the combined cost
-    among supported conversions. When both inputs are Egglog expressions,
-    at least one keeps its original type.
+    To convert a Python value to `to_type`, first look for a registered
+    `from_type` in the value's method resolution order. The first match
+    wins. Otherwise use the cheapest matching virtual base class, breaking
+    ties in registration order.
+
+    Binary operators minimize the combined cost of converting both inputs.
+    When both inputs are egglog expressions, at least one keeps its type.
     """
     to_type_name = process_tp(to_type)
     if not isinstance(to_type_name, JustTypeRef):
@@ -186,6 +188,7 @@ def min_binary_conversion(
 
 
 def _matches_source(tp: type, source: type | JustTypeRef) -> bool:
+    """Can a Python value of type `tp` use a converter registered for `source`?"""
     if not isinstance(source, type):
         return False
     if source in tp.__mro__:
@@ -204,13 +207,13 @@ def _all_conversions_from(tp: type) -> list[tuple[int, JustTypeRef, Callable[[An
 
     Returns a list of tuples of (cost, target type, conversion function).
     """
-    # Several sources can match one target. Use the same winner as convert().
-    by_target = {
-        target: conversion
-        for source, target in CONVERSIONS
-        if _matches_source(tp, source) and (conversion := _lookup_conversion(tp, target)) is not None
-    }
-    return [(cost, target, fn) for target, (cost, fn) in by_target.items()]
+    # Several registrations may offer the same type. They must all use
+    # the converter that convert() would pick for it.
+    return [
+        (choice[0], to_type, choice[1])
+        for from_type, to_type in CONVERSIONS
+        if _matches_source(tp, from_type) and (choice := _lookup_conversion(tp, to_type)) is not None
+    ]
 
 
 def identity(x: Any) -> Any:

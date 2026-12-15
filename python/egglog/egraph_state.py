@@ -191,7 +191,7 @@ def _rule_variable_names(rule: RuleDecl) -> set[str]:  # noqa: C901, PLR0912
                 names.add(emitted_name.removeprefix("$"))
             case LetRefDecl(name):
                 names.add(_normalize_global_let_name(name).removeprefix("$"))
-            case CallDecl(_, args) | GetCostDecl(CallDecl(_, args)) | PartialCallDecl(CallDecl(_, args)):
+            case CallDecl(_, args) | GetCostDecl(_, args) | PartialCallDecl(CallDecl(_, args)):
                 for arg in args:
                     visit_expr(arg.expr)
             case LitDecl() | PyObjectDecl() | ValueDecl() | DummyDecl():
@@ -271,8 +271,8 @@ class EGraphState:
     # backend symbols without rescanning the complete declaration graph for
     # every generated callable, sort, cost table, and synthetic let.
     _explicit_backend_names: set[str] = field(default_factory=set, init=False, repr=False)
-    # Mapping of added rulesets to the added rules
-    rulesets: dict[Ident, set[RewriteOrRuleDecl]] = field(default_factory=dict)
+    # Ordinary rulesets grow. Combined rulesets have fixed, ordered children.
+    rulesets: dict[Ident, set[RewriteOrRuleDecl] | CombinedRulesetDecl] = field(default_factory=dict)
     # Persistent schedulers live outside a single run-schedule command; only emit their let once per active scope.
     registered_persistent_schedulers: set[UUID] = field(default_factory=set)
 
@@ -338,7 +338,7 @@ class EGraphState:
             save_egglog_string=self.egglog_file_state is not None,
             egglog_file_state=self.egglog_file_state,
             __egg_decls__=self.__egg_decls__.copy(),
-            rulesets={k: v.copy() for k, v in self.rulesets.items()},
+            rulesets={k: v.copy() if isinstance(v, set) else v for k, v in self.rulesets.items()},
             registered_persistent_schedulers=self.registered_persistent_schedulers.copy(),
             egg_fn_to_callable_refs={k: v.copy() for k, v in self.egg_fn_to_callable_refs.items()},
             callable_ref_to_egg_fn=self.callable_ref_to_egg_fn.copy(),
@@ -508,8 +508,6 @@ class EGraphState:
 
         If it does, it returns a new schedule with all the required let bindings added to the other scope.
         If not, returns none.
-
-        Also processes all rulesets in the schedule to make sure they are registered.
         """
         bound_schedulers: list[UUID] = []
         unbound_schedulers: dict[UUID, BackOffDecl] = {}
@@ -526,8 +524,7 @@ class EGraphState:
                         return helper(inner)
                     finally:
                         bound_schedulers.pop()
-                case RunDecl(ruleset_name, _, scheduler):
-                    self.ruleset_to_egg(ruleset_name)
+                case RunDecl(_, _, scheduler):
                     if scheduler and scheduler.id not in bound_schedulers:
                         if scheduler.persistent:
                             persistent_schedulers[scheduler.id] = scheduler
@@ -648,13 +645,7 @@ class EGraphState:
             ],
         )
 
-    def ruleset_to_egg(self, ident: Ident, *, only: RewriteOrRuleDecl | None = None) -> None:  # noqa: C901
-        """
-        Registers a ruleset if it's not already registered.
-        """
-        if ident.name == "" and ident not in self.__egg_decls__._rulesets:
-            self.rulesets.setdefault(ident, set())
-            return
+    def ruleset_to_egg(self, ident: Ident, decl: RulesetDecl | CombinedRulesetDecl) -> None:
         egg_name = str(ident)
         if self.egglog_file_state is not None and (
             not _egg_name_is_source_safe_symbol(egg_name) or _egg_name_is_parser_literal(egg_name)
@@ -664,27 +655,23 @@ class EGraphState:
                 "it does not serialize as one Egglog symbol"
             )
             raise ValueError(msg)
-        match self.__egg_decls__._rulesets[ident]:
-            case RulesetDecl(rules):
-                if ident not in self.rulesets:
-                    if str(ident):
-                        self.run_program(bindings.AddRuleset(span(), str(ident)))
-                    added_rules = self.rulesets[ident] = set()
-                else:
-                    added_rules = self.rulesets[ident]
-                for rule in (only,) if only is not None else rules:
-                    if rule in added_rules:
-                        continue
-                    commands = self.commands_to_egg(rule, ident)
-                    self.run_program(*commands)
-                    added_rules.add(rule)
-            case CombinedRulesetDecl(rulesets):
-                # Only the combination is immutable. A child may acquire more rules.
-                for ruleset in rulesets:
-                    self.ruleset_to_egg(ruleset)
-                if ident not in self.rulesets:
-                    self.run_program(bindings.UnstableCombinedRuleset(span(), str(ident), list(map(str, rulesets))))
-                    self.rulesets[ident] = set()
+
+        installed = self.rulesets.get(ident)
+        if isinstance(decl, RulesetDecl) and not isinstance(installed, CombinedRulesetDecl):
+            if installed is None:
+                if egg_name:
+                    self.run_program(bindings.AddRuleset(span(), egg_name))
+                installed = self.rulesets[ident] = set()
+            for rule in decl.rules:
+                if rule not in installed:
+                    self.run_program(*self.commands_to_egg(rule, ident))
+                    installed.add(rule)
+        elif isinstance(decl, CombinedRulesetDecl) and installed is None:
+            self.run_program(bindings.UnstableCombinedRuleset(span(), egg_name, list(map(str, decl.rulesets))))
+            self.rulesets[ident] = decl
+        elif installed != decl:
+            msg = f"Conflicting ruleset declaration for {ident}"
+            raise ValueError(msg)
 
     def commands_to_egg(  # noqa: C901, PLR0912
         self, cmd: CommandDecl, ruleset: Ident
@@ -1456,7 +1443,7 @@ class EGraphState:
         match expr:
             case CallDecl(ref, args, _):
                 egg_fn, reverse_args = self.callable_ref_to_egg(ref)
-            case GetCostDecl(CallDecl(ref, args)):
+            case GetCostDecl(ref, args):
                 egg_fn = self.create_cost_table(ref)
                 _, reverse_args = self.callable_ref_to_egg(ref)
             case _:
@@ -1748,7 +1735,7 @@ def _exprs_multiple_parents(typed_expr: TypedExprDecl) -> list[TypedExprDecl]:
         if node is not typed_expr:
             traversal_order.append(node)
         match node.expr:
-            case CallDecl(args=args) | GetCostDecl(CallDecl(args=args)) | PartialCallDecl(CallDecl(args=args)):
+            case CallDecl(args=args) | GetCostDecl(args=args) | PartialCallDecl(CallDecl(args=args)):
                 for child in args:
                     parent_counts[child] = parent_counts.get(child, 0) + 1
                 stack.extend(reversed(args))
@@ -1770,7 +1757,7 @@ def _contains_unbound_var(typed_expr: TypedExprDecl) -> bool:
         match node.expr:
             case UnboundVarDecl():
                 return True
-            case CallDecl(args=args) | GetCostDecl(CallDecl(args=args)) | PartialCallDecl(CallDecl(args=args)):
+            case CallDecl(args=args) | GetCostDecl(args=args) | PartialCallDecl(CallDecl(args=args)):
                 stack.extend(args)
             case _:
                 pass
