@@ -1900,6 +1900,32 @@ def test_upcast_self_lower_cost():
     assert expr_parts(r) == expr_parts(NDArray.from_int(Int("x")) + NDArray("y"))
 
 
+def test_literal_constructors_preserve_the_requested_sort() -> None:
+    assert type(f64(2).value) is float
+    assert EGraph().extract(f64(2) / 4).value == 0.5
+    assert i64(value=3).value == 3
+    assert PyObject(value="hello").value == "hello"
+    with pytest.raises(TypeError):
+        i64(1, value=2)  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("constructor", "args"),
+    [(i64, (True,)), (Bool, (1,)), (String, (1,)), (f64, (False,)), (i64, (1, 2)), (PyObject, (1, 2)), (Unit, (1,))],
+)
+def test_invalid_literal(constructor, args):
+    with pytest.raises(TypeError):
+        constructor(*args)
+
+
+def test_i64_bounds() -> None:
+    for n in (-(2**63), 2**63 - 1):
+        assert i64(n).value == n
+    for n in (-(2**63) - 1, 2**63, 1 << 16000):
+        with pytest.raises(OverflowError):
+            i64(n)
+
+
 class TestEval:
     def test_string(self):
         assert String("hi").value == "hi"
