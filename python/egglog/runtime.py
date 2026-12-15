@@ -16,6 +16,7 @@ import operator
 import types
 from collections.abc import Callable
 from dataclasses import InitVar, dataclass, field, replace
+from functools import partial
 from inspect import Parameter, Signature
 from typing import TYPE_CHECKING, Any, TypeVar, Union, assert_never, cast, get_args, get_origin
 
@@ -264,10 +265,13 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             _PY_OBJECT_CLASS = self
         elif ident == Ident.builtin("UnstableFn") and not self.__egg_tp__.args:
             _UNSTABLE_FN_CLASS = self
-        # Set the module and name so that this works with doctest
+        # cloudpickle resolves importable sorts by module and qualified name.
+        # Otherwise it can restore a copy of the methods onto the live class.
         if ident.module:
             self.__module__ = ident.module
         self.__name__ = ident.name
+        if not self.__egg_tp__.args:
+            self.__qualname__ = ident.name
 
     def verify(self) -> None:
         if not self.__egg_tp__.args:
@@ -339,6 +343,11 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             + list(cls_decl.methods)
             + list(cls_decl.properties)
         )
+
+    def __reduce__(self) -> tuple[object, tuple[object, ...]]:
+        # A specialization like Vec[i64] is an instance. Rebuild it before
+        # pickle can consult its computed __dict__ on an uninitialized object.
+        return partial(RuntimeClass, _egg_has_params=True), (self.__egg_decls_thunk__, self.__egg_tp__)
 
     def __getitem__(self, args: object) -> RuntimeClass:
         if not isinstance(args, tuple):

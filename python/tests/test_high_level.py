@@ -1708,7 +1708,22 @@ def test_default_args():
     assert str(foo(i64(1), i64(1))) == "foo(1)"
 
 
+def test_union_preserves_sort_arguments() -> None:
+    display = repr(Vec[i64] | Vec[String])
+    assert "Vec[i64]" in display
+    assert "Vec[String]" in display
+
+
 class TestPyObject:
+    def test_expression_round_trip_preserves_vec_methods(self) -> None:
+        assert PyObject(i64(3)).value == i64(3)
+        assert Vec[i64].empty().value == ()
+
+    def test_parameterized_sort_round_trip(self) -> None:
+        vec = PyObject(Vec[i64]).value
+        assert vec == Vec[i64]
+        assert vec.empty().value == ()
+
     def test_from_string(self):
         assert EGraph().extract(PyObject.from_string("foo")).value == "foo"
 
