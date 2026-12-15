@@ -210,13 +210,16 @@ class Declarations:
         # Compose schedules in order. The graph installs each rule once.
         for name, decl in self._rulesets.items():
             existing = other._rulesets.get(name)
-            if existing is None:
-                other._rulesets[name] = RulesetDecl(decl.rules.copy()) if isinstance(decl, RulesetDecl) else decl
-            elif isinstance(existing, RulesetDecl) and isinstance(decl, RulesetDecl):
-                existing.rules.extend(decl.rules)
-            elif existing != decl:
-                msg = f"Conflicting ruleset declaration for {name}"
-                raise ValueError(msg)
+            match decl, existing:
+                case RulesetDecl(rules), None:
+                    other._rulesets[name] = RulesetDecl(rules.copy())
+                case RulesetDecl(rules), RulesetDecl(previous):
+                    previous.extend(rules)
+                case CombinedRulesetDecl(), None:
+                    other._rulesets[name] = decl
+                case _ if existing != decl:
+                    msg = f"Conflicting ruleset declaration for {name}"
+                    raise ValueError(msg)
         other._functions |= self._functions
         other._classes |= self._classes
         other._constants |= self._constants
@@ -863,8 +866,6 @@ def is_callable_decl_constructor(decls: Declarations, decl: CallableDecl) -> boo
 class UnboundVarDecl:
     name: str
     egg_name: str | None = None
-    # Two lambdas can both bind an i64 named x. This ID only lasts until we assign positions.
-    binding: int | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

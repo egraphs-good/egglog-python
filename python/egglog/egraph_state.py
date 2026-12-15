@@ -657,21 +657,22 @@ class EGraphState:
             raise ValueError(msg)
 
         installed = self.rulesets.get(ident)
-        if isinstance(decl, RulesetDecl) and not isinstance(installed, CombinedRulesetDecl):
-            if installed is None:
-                if egg_name:
-                    self.run_program(bindings.AddRuleset(span(), egg_name))
-                installed = self.rulesets[ident] = set()
-            for rule in decl.rules:
-                if rule not in installed:
-                    self.run_program(*self.commands_to_egg(rule, ident))
-                    installed.add(rule)
-        elif isinstance(decl, CombinedRulesetDecl) and installed is None:
-            self.run_program(bindings.UnstableCombinedRuleset(span(), egg_name, list(map(str, decl.rulesets))))
-            self.rulesets[ident] = decl
-        elif installed != decl:
-            msg = f"Conflicting ruleset declaration for {ident}"
-            raise ValueError(msg)
+        match decl, installed:
+            case RulesetDecl(rules), None | set():
+                if installed is None:
+                    if egg_name:
+                        self.run_program(bindings.AddRuleset(span(), egg_name))
+                    installed = self.rulesets[ident] = set()
+                for rule in rules:
+                    if rule not in installed:
+                        self.run_program(*self.commands_to_egg(rule, ident))
+                        installed.add(rule)
+            case CombinedRulesetDecl(children), None:
+                self.run_program(bindings.UnstableCombinedRuleset(span(), egg_name, list(map(str, children))))
+                self.rulesets[ident] = decl
+            case _ if installed != decl:
+                msg = f"Conflicting ruleset declaration for {ident}"
+                raise ValueError(msg)
 
     def commands_to_egg(  # noqa: C901, PLR0912
         self, cmd: CommandDecl, ruleset: Ident
