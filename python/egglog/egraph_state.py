@@ -11,7 +11,6 @@ import tempfile
 import weakref
 from base64 import standard_b64decode, standard_b64encode
 from dataclasses import InitVar, dataclass, field, replace
-from itertools import chain, cycle
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, assert_never, cast, overload
 from uuid import UUID
@@ -1627,22 +1626,43 @@ class EGraphState:
                         ),
                     ),
                 )
-            case "Map" | "Set" | "Vec" | "MultiSet":
-                xs: Iterable[bindings.Value]
-                match tp.ident.name:
-                    case "Map":
-                        xs = chain.from_iterable(self.egraph.value_to_map(value).items())
-                    case "Set":
-                        xs = self.egraph.value_to_set(value)
-                    case "Vec":
-                        xs = self.egraph.value_to_vec(value)
-                    case "MultiSet":
-                        xs = self.egraph.value_to_multiset(value)
-                # Repeat the element type, or alternate the key and value types for Map.of.
-                children = tuple(
-                    TypedExprDecl(t, self.value_to_expr(t, x)) for x, t in zip(xs, cycle(tp.args), strict=False)
+            case "Map":
+                k_tp, v_tp = tp.args
+                expr = CallDecl(ClassMethodRef(Ident.builtin("Map"), "empty"), (), (k_tp, v_tp))
+                for k, v in self.egraph.value_to_map(value).items():
+                    expr = CallDecl(
+                        MethodRef(Ident.builtin("Map"), "insert"),
+                        (
+                            TypedExprDecl(tp, expr),
+                            TypedExprDecl(k_tp, self.value_to_expr(k_tp, k)),
+                            TypedExprDecl(v_tp, self.value_to_expr(v_tp, v)),
+                        ),
+                    )
+                return expr
+            case "Set":
+                xs_ = self.egraph.value_to_set(value)
+                (v_tp,) = tp.args
+                return CallDecl(
+                    ClassMethodRef(Ident.builtin("Set"), "of"),
+                    tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs_),
+                    (v_tp,) if not xs_ else (),
                 )
-                return CallDecl(ClassMethodRef(tp.ident, "of"), children, () if children else tp.args)
+            case "Vec":
+                xs = self.egraph.value_to_vec(value)
+                (v_tp,) = tp.args
+                return CallDecl(
+                    ClassMethodRef(Ident.builtin("Vec"), "of"),
+                    tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs),
+                    (v_tp,) if not xs else (),
+                )
+            case "MultiSet":
+                xs = self.egraph.value_to_multiset(value)
+                (v_tp,) = tp.args
+                return CallDecl(
+                    ClassMethodRef(Ident.builtin("MultiSet"), "of"),
+                    tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs),
+                    (v_tp,) if not xs else (),
+                )
             case "UnstableFn":
                 _names, _args = self.egraph.value_to_function(value)
                 return_tp, *arg_types = tp.args
@@ -1663,18 +1683,18 @@ class EGraphState:
         # Find first callable ref whose return type matches and fill in arg types.
         for callable_ref in self.egg_fn_to_callable_refs.get(name, ()):
             signature = self.__egg_decls__.get_callable_decl(callable_ref).signature
-            if not isinstance(signature, FunctionSignature) or signature.semantic_return_type.ident != return_tp.ident:
+            if not isinstance(signature, FunctionSignature):
                 continue
-            tcs = TypeConstraintSolver()
-            tcs.infer_typevars(signature.semantic_return_type, return_tp)
-            arg_types = map(tcs.substitute_typevars, signature.argument_types(len(partial_args)))
+            if signature.semantic_return_type.ident != return_tp.ident:
+                continue
+            arg_types = TypeConstraintSolver().infer_arg_types(
+                signature.arg_types, signature.semantic_return_type, signature.var_arg_types, return_tp
+            )
             args = tuple(
-                TypedExprDecl(tp, self.value_to_expr(tp, v)) for v, tp in zip(partial_args, arg_types, strict=True)
+                TypedExprDecl(tp, self.value_to_expr(tp, v)) for tp, v in zip(arg_types, partial_args, strict=False)
             )
-            bound = (
-                return_tp.args if signature.var_arg_types and isinstance(callable_ref, ClassMethodRef | InitRef) else ()
-            )
-            return PartialCallDecl(CallDecl(callable_ref, args, bound))
+            call_decl = CallDecl(callable_ref, args)
+            return PartialCallDecl(call_decl)
         raise ValueError(f"Function '{name}' not found")
 
 
@@ -1778,7 +1798,21 @@ class FromEggState:
             value = term.value
             expr_decl = LitDecl(None if isinstance(value, bindings.Unit) else value.value)
         elif isinstance(term, bindings.TermApp):
-            if term.name == "py-object":
+            if term.name == "map-of" and tp.ident == Ident.builtin("Map"):
+                if len(term.args) % 2:
+                    raise ValueError(f"Expected alternating key/value terms in map-of, got {len(term.args)} terms")
+                key_tp, value_tp = tp.args
+                expr_decl = CallDecl(ClassMethodRef(Ident.builtin("Map"), "empty"), (), (key_tp, value_tp))
+                for index in range(0, len(term.args), 2):
+                    expr_decl = CallDecl(
+                        MethodRef(Ident.builtin("Map"), "insert"),
+                        (
+                            TypedExprDecl(tp, expr_decl),
+                            self.resolve_term(term.args[index], key_tp),
+                            self.resolve_term(term.args[index + 1], value_tp),
+                        ),
+                    )
+            elif term.name == "py-object":
                 (str_term,) = term.args
                 call = self.termdag.get(str_term)
                 assert isinstance(call, bindings.TermLit)
@@ -1794,7 +1828,7 @@ class FromEggState:
 
                 # Resolve what types the partially applied args are
                 assert tp.ident == Ident.builtin("UnstableFn")
-                call_decl = self.from_call(tp.args[0], bindings.TermApp(fn_name, arg_terms), partial=True)
+                call_decl = self.from_call(tp.args[0], bindings.TermApp(fn_name, arg_terms))
                 expr_decl = PartialCallDecl(call_decl)
             else:
                 expr_decl = self.from_call(tp, term)
@@ -1802,7 +1836,7 @@ class FromEggState:
             assert_never(term)
         return TypedExprDecl(tp, expr_decl)
 
-    def from_call(self, tp: JustTypeRef, term: bindings.TermApp, *, partial: bool = False) -> CallDecl:
+    def from_call(self, tp: JustTypeRef, term: bindings.TermApp) -> CallDecl:
         """
         Convert a call to a CallDecl.
 
@@ -1836,21 +1870,18 @@ class FromEggState:
                 else:
                     bound_args = ()
                 try:
-                    tcs.infer_typevars(signature.semantic_return_type, tp)
-                    # One Egglog name can have several arities, e.g. integer + and string join.
-                    arg_types = signature.argument_types(len(term_args))
-                    resolved = [tcs.substitute_typevars(t) for t in arg_types]
-                except (TypeConstraintError, ValueError):
+                    arg_types = tcs.infer_arg_types(
+                        signature.arg_types, signature.semantic_return_type, signature.var_arg_types, tp
+                    )
+                    # Include this in try because of iterable
+                    a_tp = list(zip(term_args, arg_types, strict=False))
+                except TypeConstraintError:
                     continue
-                args = tuple(self.resolve_term(a, t) for a, t in zip(term_args, resolved, strict=True))
-                # Empty variadics provide no types to infer from. Partials also need a typed callable.
-                arg_vars = {var for t in arg_types for var in t.vars}
-                needs_bound = (partial and signature.var_arg_types) or not signature.semantic_return_type.vars.issubset(
-                    arg_vars
-                )
-                bound_tp_params = (
-                    bound_args if needs_bound and isinstance(callable_ref, ClassMethodRef | InitRef) else ()
-                )
+                args = tuple(self.resolve_term(a, tp) for a, tp in a_tp)
+                # Only save bound tp params if needed for inferring return type
+                # this is true if the set of set of type vars in the return are not a subset of those in the args
+                arg_vars = signature.arg_vars if args else set()
+                bound_tp_params = () if signature.semantic_return_type.vars.issubset(arg_vars) else bound_args
                 return CallDecl(callable_ref, args, bound_tp_params)
         raise ValueError(
             f"Could not find callable ref for call {term}. None of these refs matched the types: {possible_callable_refs}"
