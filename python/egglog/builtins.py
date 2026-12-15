@@ -8,9 +8,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-from functools import partial
+from functools import partial, reduce
 from inspect import signature
-from itertools import batched
 from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias, TypeVar, Unpack, cast, overload
 
@@ -517,16 +516,13 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
     @method(preserve=True)  # type: ignore[prop-decorator]
     @property
     def value(self) -> dict[T, V]:
-        items: list[tuple[T, V]] = []
-        args: tuple[Map[T, V], T, V] | None
-        while args := get_callable_args(self, Map.insert):
+        items = []
+        while args := get_callable_args(self, Map.insert):  # type: ignore[var-annotated]
             self, k, v = args  # noqa: PLW0642
             items.append((k, v))
-        if (base := get_callable_args(self, Map.of)) is None:
-            raise ExprValueError(self, "Map.of(...) or Map.insert(...)")
-        result = dict(cast("Iterable[tuple[T, V]]", batched(base, 2)))
-        result.update(reversed(items))
-        return result
+        if get_callable_args(self, Map.empty) is None:
+            raise ExprValueError(self, "Map.empty or Map.insert")
+        return dict(reversed(items))
 
     __match_args__ = ("value",)
 
@@ -542,9 +538,7 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
-    if TYPE_CHECKING:
-
-        def __init__(self, items: Mapping[T, V] | Iterable[tuple[T, V]] = (), /, **kwargs: V) -> None: ...
+    def __init__(self, items: Mapping[T, V] | Iterable[tuple[T, V]] = (), /) -> None: ...
 
     @method(egg_fn="map-of")
     @classmethod
@@ -577,7 +571,15 @@ TO = TypeVar("TO")
 VO = TypeVar("VO")
 A = TypeVar("A", bound=BaseExpr)
 
-converter(dict, Map, lambda t: Map[get_type_args()](t))  # type: ignore[misc, operator]
+converter(
+    dict,
+    Map,
+    lambda t: reduce(
+        (lambda acc, kv: acc.insert(convert(kv[0], get_type_args()[0]), convert(kv[1], get_type_args()[1]))),
+        t.items(),
+        Map[get_type_args()].empty(),  # type: ignore[misc]
+    ),
+)
 
 MapLike: TypeAlias = Map[T, V] | dict[TO, VO]
 
@@ -617,9 +619,7 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
-    if TYPE_CHECKING:
-
-        def __init__(self, items: Iterable[T] = (), /) -> None: ...
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
 
     @method(egg_fn="set-of")
     @classmethod
@@ -691,9 +691,7 @@ class MultiSet(BuiltinExpr, Generic[T], egg_sort="MultiSet"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
-    if TYPE_CHECKING:
-
-        def __init__(self, items: Iterable[T] = (), /) -> None: ...
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
 
     @method(egg_fn="multiset-of")
     @classmethod
@@ -1165,9 +1163,7 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
     def __contains__(self, key: T) -> bool:
         return key in self.value
 
-    if TYPE_CHECKING:
-
-        def __init__(self, items: Iterable[T] = (), /) -> None: ...
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
 
     @method(egg_fn="vec-of")
     @classmethod

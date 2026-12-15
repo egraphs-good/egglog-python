@@ -6,14 +6,9 @@ _This project uses semantic versioning_
 
 - Resolve nested callable annotations on first use and keep importing AnyExpr silent [#495](https://github.com/egraphs-good/egglog-python/pull/495).
 - Preserve extraction errors when formatting fails and flag tree cost models passed to the greedy DAG extractor [#494](https://github.com/egraphs-good/egglog-python/pull/494).
-- **Breaking change** for `Vec`, `Set`, and `MultiSet`. Pass one iterable to the constructor or pass the
-  elements separately to `.of`. Replace `Vec(a, b)` with `Vec([a, b])` or `Vec.of(a, b)` and `Vec(*xs)` with `Vec(xs)`.
-  For a single element, write `Vec([a])` or `Vec.of(a)`. Update partial applications too, as in `UnstableFn(Vec[i64], [a, b])`.
-  `Map` now accepts a mapping, pairs, or keyword entries. For example, `Map([(k, v)])` builds `Map.of(k, v)`.
-  Specify types for empty collections or plain Python values, as in `Vec[i64]()` or `Vec[i64]([1, 2])`.
-  Printing and inspection expose the `.of` call for all four constructors. Use `get_callable_args(expr, Map.of)`
-  for alternating keys and values. `Map.empty()` and `Set.empty()` now build `Map.of()` and `Set.of()`
-  [#493](https://github.com/egraphs-good/egglog-python/pull/493).
+- Pass one iterable to `Vec`, `Set` and `MultiSet`, or use `.of` for positional elements, e.g. `Vec(xs)` or `Vec.of(a, b)`.
+  `Map({k: v})` builds `Map.of(k, v)`. Extract it before reading `.value` [#493](https://github.com/egraphs-good/egglog-python/pull/493).
+
 - Keep captured values distinct from parameters of the same name when printing functions [#492](https://github.com/egraphs-good/egglog-python/pull/492).
 - Reject invalid function, conversion and registration arguments consistently with and without `python -O` [#491](https://github.com/egraphs-good/egglog-python/pull/491).
 - Keep literal constructors consistent with their declared types, including `f64(2)` and `value=`, and reject invalid arguments even under `python -O` [#490](https://github.com/egraphs-good/egglog-python/pull/490).

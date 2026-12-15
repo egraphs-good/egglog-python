@@ -514,8 +514,8 @@ def _generate_class_decls(  # noqa: C901,PLR0912
     # Then register each of its methods
     for method_name, method in filtered_namespace:
         is_init = method_name == "__init__"
-        # Don't register the init methods for literals, since those don't use the type checking mechanisms
-        if is_init and cls_ident in LIT_IDENTS:
+        # Don't register the init methods for literals or collections, since those don't use the type checking mechanisms
+        if is_init and cls_ident in LIT_IDENTS | COLLECTION_IDENTS:
             continue
         match method:
             case _WrappedMethod(egg_fn, cost, merge, fn, preserve, mutates, unextractable, subsume, reverse_args):
@@ -665,8 +665,8 @@ def _fn_decl(  # noqa: C901, PLR0912
 
     if _last_param_variable(params):
         *params, var_arg_param = params
-        # Each .of repeats the collection's type parameters: (T,) or (K, V).
-        if isinstance(ref, ClassMethodRef) and ref in COLLECTION_OF_REFS:
+        # Map.of takes alternating keys and values.
+        if isinstance(ref, ClassMethodRef) and ref == ClassMethodRef(Ident.builtin("Map"), "of"):
             var_arg_types = decls.get_parameterized_class(ref.ident).args
         else:
             var_arg_types = (resolve_type_annotation_mutate(decls, hints[var_arg_param.name]),)

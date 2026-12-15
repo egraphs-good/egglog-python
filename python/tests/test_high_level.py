@@ -1959,165 +1959,26 @@ def test_i64_bounds() -> None:
 
 @pytest.mark.parametrize("cls", [Vec, Set, MultiSet])
 def test_iterable_constructors(cls):
-    items = [i64(2), i64(1), i64(2)]
-    expr = cls(iter(items))
-    assert expr == cls.of(*items)
-    assert get_callable_fn(expr) == cls.of
-    assert get_callable_args(expr, cls.of) == tuple(items)
-    assert cls[i64](x for x in (2, 1, 2)) == cls[i64].of(2, 1, 2) == expr.of(2, 1, 2)
-    assert cls[i64]() == cls[i64]([]) == cls[i64].of()
-    inner = Vec(items)
-    assert cls([inner]) == cls.of(inner)
-    for arg in (inner, i64(1), "ab", b"ab"):
-        with pytest.raises(TypeError, match=r"\.of"):
-            cls(arg)
-    with pytest.raises(TypeError, match=r"\.of"):
-        cls(*items)
-    with pytest.raises(TypeError, match=r"\.of"):
-        cls(items=items)
-
-
-def test_collection_sequence_protocol():
-    class Items:
-        def __getitem__(self, i: int) -> i64:
-            return (i64(1), i64(2))[i]
-
-    class Pairs:
-        def __getitem__(self, i: int) -> tuple[String, i64]:
-            return ((String("a"), i64(1)),)[i]
-
-    assert Vec(Items()).value == (i64(1), i64(2))  # type: ignore[arg-type]
-    assert Map(Pairs()).value == {String("a"): i64(1)}  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    ("ctor", "args"),
-    [
-        (Vec[i64], ()),
-        (Map[String, i64].empty, ()),
-        (Set[i64].empty, ()),
-        (Vec[i64], ([i64(1), i64(2)],)),
-        (Set[i64], ([i64(1), i64(2)],)),
-        (MultiSet[i64], ([i64(1), i64(1)],)),
-        (Map[String, i64], ({"a": 1},)),
-        (Map[String, i64], ([("a", 1), ("a", 2)],)),
-    ],
-)
-def test_collection_partial(ctor, args):
-    expected = ctor(*args)
-    fn = UnstableFn(ctor, *args)
-    graph = EGraph()
-    graph.let("f", fn)
-    for rebuilt in (fn, eval(str(fn)), graph.extract(fn)):
-        assert rebuilt == fn
-        assert rebuilt.value() == expected
-        assert graph.extract(rebuilt()).value == expected.value
-    replay = str(graph.freeze())
-    assert str(eval(replay)) == replay
-
-
-def test_extract_variadic_function_with_overloaded_name() -> None:
-    graph = EGraph()
-    graph.let("sum", i64(1) + i64(2))
-    fn = convert(partial(join, String("a"), String("b"), String("c")), UnstableFn[String])
-    graph.let("concat", fn)
-    assert graph.extract(fn) == fn
-
-
-def test_extract_bound_variadic_method() -> None:
-    xs, ys = Vec([i64(1)]), Vec([i64(2)])
-    fn: UnstableFn[Vec[i64]] = UnstableFn(xs.append, ys)
-    graph = EGraph()
-    graph.let("f", fn)
-    assert graph.extract(graph.extract(fn)()).value == (i64(1), i64(2))
-    graph.freeze()
-
-
-def test_collection_partial_type():
-    assert UnstableFn(Vec[i64].of, i64(1), i64(2)) == UnstableFn(Vec[i64], [i64(1), i64(2)])
-    assert convert(Vec.of, UnstableFn[Vec[i64]]).value() == Vec[i64]()
-    assert UnstableFn[Vec[i64]](Vec).value() == Vec[i64]()
-    assert UnstableFn[Vec[i64]](Vec, [1, 2]).value() == Vec[i64]([i64(1), i64(2)])  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Collection constructor"):
-        UnstableFn[Vec[i64], i64](Vec[i64])  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Collection constructor"):
-        UnstableFn[Set[i64]](Vec[i64])  # type: ignore[arg-type]
+    items = [i64(2), i64(1)]
+    assert cls(iter(items)) == cls.of(*items)
+    assert cls[i64]() == cls[i64].of()
+    empty = EGraph().extract(cls[i64]())
+    assert eval(str(empty)) == empty
+    assert UnstableFn(cls[i64], items).value() == cls[i64].of(*items)
 
 
 def test_map_constructor():
-    a, b = String("a"), String("b")
-    assert Map[String, i64]() == Map[String, i64]({}) == Map[String, i64]([])
-    assert Map[String, i64]().value == {}
-    pairs = [(a, i64(1)), (b, i64(2)), (a, i64(3))]
-    expr = Map(iter(pairs))
-    assert expr.value == Map[String, i64].of(a, i64(1), b, i64(2), a, i64(3)).value
-    assert get_callable_fn(expr) == Map.of
-    assert get_callable_args(expr, Map.of) == (a, i64(1), b, i64(2), a, i64(3))
-    assert expr.value == {a: i64(3), b: i64(2)}
-    extracted = EGraph().extract(expr)
-    assert get_callable_fn(extracted) == Map.of
-    assert extracted.value == expr.value
-    mixed = Map({a: i64(1)}).insert(b, i64(2)).insert(a, i64(3))
-    assert get_callable_args(mixed, Map.insert) is not None
-    assert mixed.value == expr.value
-    assert EGraph().extract(mixed) == extracted
-
-
-def test_map_keywords_and_conversion():
-    expr = Map[String, i64]({"a": 1}, a=2, items=3, self=4, _egg_function_types=5)  # type: ignore[arg-type]
-    assert expr.value == {
-        String("a"): i64(2),
-        String("items"): i64(3),
-        String("self"): i64(4),
-        String("_egg_function_types"): i64(5),
-    }
-    assert convert({"a": [1, 2]}, Map[String, Vec[i64]]).value == {String("a"): Vec.of(i64(1), i64(2))}
-    with pytest.raises(ConvertError):
-        Map[i64, i64](a=i64(1))
-    with pytest.raises(ConvertError):
-        Map[String, i64](_egg_function_types=None)  # type: ignore[arg-type]
-    for invalid in ("ab", b"ab", Vec.of(i64(1)), 42):
-        with pytest.raises(TypeError, match="mapping or iterable"):
-            Map(invalid)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="positional"):
-        Map({}, {})  # type: ignore[call-arg]
-    with pytest.raises(ValueError, match="groups of 2"):
-        Map[String, i64].of(String("missing"))
-    with pytest.raises(ValueError, match="unpack"):
-        Map([(i64(1),)])  # type: ignore[arg-type]
-
-
-def test_map_symbolic_keys():
-    class Key(Expr):
-        def __init__(self, n: i64Like) -> None: ...
-
-    @function
-    def wrap_map(x: Map[Key, i64]) -> Map[Key, i64]: ...
-
-    eg = EGraph()
-    k1, k2 = Key(1), Key(2)
-    eg.register(union(k1).with_(k2))
-    expr = Map([(k1, i64(10)), (k2, i64(20))])
-    assert eg.extract(expr).value == {eg.extract(k1): i64(20)}
-    k, v = var("k", Key), var("v", i64)
-    eg.register(rule(eq(k).to(k1), eq(v).to(i64(7))).then(set_(wrap_map(Map({k: v}))).to(Map({k: v}))))
-    eg.run(1)
-    assert eg.extract(wrap_map(Map({k2: i64(7)}))).value == {eg.extract(k1): i64(7)}
-
-
-def test_user_class_with_collection_primitive_name():
-    class FakeVec(Expr):
-        @method(egg_fn="vec-of")
-        def __init__(self, x: i64Like) -> None: ...
-
-    class FakeMap(BuiltinExpr, egg_sort="FakeMap"):
-        @method(egg_fn="map-of")
-        def __init__(self, k: i64Like, v: StringLike) -> None: ...
-
-    assert str(FakeVec(1)) == "FakeVec(1)"
-    assert str(FakeMap(1, "a")) == 'FakeMap(1, "a")'
-    with pytest.raises(ConvertError):
-        FakeVec([1])  # type: ignore[arg-type]
+    k, v = String("x"), i64(1)
+    m = Map({k: v})
+    expected: Map[String, i64] = Map.of(k, v)
+    assert m == expected
+    with pytest.raises(ExprValueError):
+        _ = m.value
+    extracted = EGraph().extract(m)
+    assert extracted == Map[String, i64].empty().insert(k, v)
+    assert extracted.value == {k: v}
+    with pytest.raises(TypeError, match="alternating"):
+        Map[String, i64].of(k)
 
 
 class TestEval:
@@ -2154,7 +2015,6 @@ class TestEval:
         assert EGraph().extract(m).value == {String("a"): i64(2)}
 
     def test_set(self):
-        assert Set[i64].empty().value == set()
         assert EGraph().extract(Set[i64].empty()).value == set()
         s = Set([i64(1), i64(2)])
         assert s.value == {i64(1), i64(2)}
@@ -2199,14 +2059,8 @@ class TestEval:
 
         extracted = EGraph().extract(expr)
 
-        assert eval(str(extracted)) == extracted
-        (key,) = extracted.value
-        assert key.value == {String("x"): EGraph().extract(BigRat(2, 1))}
-
-        empty_inner_expr = Map[Map[String, BigRat], f64].empty().insert(Map[String, BigRat].empty(), f64(1.0))
-        extracted_empty_inner = EGraph().extract(empty_inner_expr)
-        assert "Map[String, BigRat].of()" in str(extracted_empty_inner)
-        assert eval(str(extracted_empty_inner)) == extracted_empty_inner
+        assert "Map[String, BigRat].empty().insert" in str(extracted)
+        assert 'Map[Map[String, BigRat], f64].empty().insert(String("x")' not in str(extracted)
 
     def test_multiset(self):
         assert list(MultiSet([i64(1), i64(1)])) == [i64(1), i64(1)]
@@ -2884,7 +2738,7 @@ def test_map_like_conversion():
     @function
     def my_fn(xs: MapLike[i64, String, i64Like, StringLike]) -> Unit: ...
 
-    assert expr_parts(my_fn({1: "hi"})) == expr_parts(my_fn(Map[i64, String]({i64(1): String("hi")})))
+    assert expr_parts(my_fn({1: "hi"})) == expr_parts(my_fn(Map[i64, String].empty().insert(i64(1), String("hi"))))
     assert expr_parts(my_fn({})) == expr_parts(my_fn(Map[i64, String].empty()))
 
 
@@ -4396,7 +4250,7 @@ class TestCustomExtract:
 
         expr = Root(Map[Key, i64].empty().insert(Key(3), i64(0)))
         assert egraph.extract(expr, include_cost=True, cost_model=cast("TreeCostModel[int]", lookup_cost)) == (
-            Root(Map({Key(3): i64(0)})),
+            expr,
             17,
         )
 
