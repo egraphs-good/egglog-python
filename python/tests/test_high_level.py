@@ -1176,7 +1176,7 @@ def test_named_rules_wait_for_their_phase() -> None:
     a, b = constant("a", A), constant("b", A)
     graph = EGraph(a, b, save_egglog_string=True)
     graph.register(
-        rule(ruleset=phase).then(ready()),
+        rule(ruleset=phase, name="mark_ready").then(ready()),
         rewrite(a, ruleset=phase).to(A()),
         birewrite(b, ruleset=phase).to(A()),
     )
@@ -1185,8 +1185,10 @@ def test_named_rules_wait_for_their_phase() -> None:
     graph.check_fail(eq(a).to(A()))
     graph.check_fail(eq(b).to(A()))
 
-    graph.run(phase)
+    # The rules were registered directly. Running the group by name is enough.
+    graph.run(ruleset(name="simplify"))
     graph.check(ready(), eq(a).to(A()), eq(b).to(A()))
+    graph.run(phase)  # Installing mark_ready twice would fail.
     egg_bindings.EGraph().parse_and_run_program(graph.as_egglog_string)
 
 
