@@ -7,12 +7,12 @@ import os
 import pathlib
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, MutableSequence, Sequence
 from copy import copy
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
-from typing import ClassVar, TypeAlias, TypeVar, cast
+from typing import ClassVar, Protocol, TypeAlias, TypeVar, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -4489,6 +4489,52 @@ def test_mutates_self_preserved():
     x = MutatePreserved()
     x.mutates()
     assert x == MutatePreserved().incr()
+
+
+def test_binary_conversion_replaces_higher_cost_converter() -> None:
+    class X:
+        pass
+
+    converter(X, BigInt, lambda _: BigInt(111), cost=10)
+    assert i64(1) + X() == BigInt(1) + BigInt(111)  # type: ignore[operator]
+    converter(X, BigInt, lambda _: BigInt(222), cost=1)
+    assert i64(1) + X() == BigInt(1) + BigInt(222)  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(("cost", "expected"), [(10, 2), (2, 10)])
+def test_conversion_accepts_virtual_subclass(cost: int, expected: int) -> None:
+    # Both ABCs accept lists. Break ties in registration order.
+    converter(Sequence, BigInt, lambda _: BigInt(10), cost=cost)  # type: ignore[type-abstract]
+    converter(MutableSequence, BigInt, lambda _: BigInt(2), cost=2)  # type: ignore[type-abstract]
+    items: list[int] = []
+    assert convert(items, BigInt) == BigInt(expected)
+    assert BigInt(1) + items == BigInt(1) + BigInt(expected)  # type: ignore[operator]
+    assert i64(1) + items == BigInt(1) + BigInt(expected)  # type: ignore[operator]
+
+    # A concrete registration takes precedence over both virtual bases.
+    converter(list, BigInt, lambda _: BigInt(7), cost=3)
+    assert convert(items, BigInt) == BigInt(7)
+    assert BigInt(1) + items == BigInt(1) + BigInt(7)  # type: ignore[operator]
+    assert i64(1) + items == BigInt(1) + BigInt(7)  # type: ignore[operator]
+
+
+def test_protocol_converter_does_not_block_other_sources() -> None:
+    class HasValue(Protocol):
+        value: int
+
+    class WithValue(HasValue):
+        value = 5
+
+    converter(HasValue, BigInt, lambda x: BigInt(x.value))  # type: ignore[type-abstract]
+    converter(Sequence, BigInt, lambda _: BigInt(9))  # type: ignore[type-abstract]
+    assert convert(WithValue(), BigInt) == BigInt(5)
+    assert i64(1) + WithValue() == BigInt(1) + BigInt(5)  # type: ignore[operator]
+    assert WithValue() + i64(1) == BigInt(5) + BigInt(1)  # type: ignore[operator]
+    with pytest.raises(ConvertError):
+        convert(object(), BigInt)
+    items: list[int] = []
+    assert convert(items, BigInt) == BigInt(9)
+    assert i64(1) + items == BigInt(1) + BigInt(9)  # type: ignore[operator]
 
 
 def test_binary_conversion_lookup_parent_class():
