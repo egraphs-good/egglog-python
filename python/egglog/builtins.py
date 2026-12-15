@@ -1254,46 +1254,21 @@ converter(RuntimeFunction, UnstableFn, lambda rf: UnstableFn[*get_type_args()](r
 converter(partial, UnstableFn, lambda p: UnstableFn[*get_type_args()](p.func, *p.args))  # type: ignore[operator, misc]
 
 
-@dataclass(frozen=True, kw_only=True)
-class _LambdaParameter(UnboundVarDecl):
-    """A parameter belongs to the function being traced, even when a nested function reuses its name."""
-
-    scope: object
-
-
 def _convert_function(fn: FunctionType) -> UnstableFn:
-    """Trace a Python function, then bind its free variables as the first arguments of a partial."""
+    """Trace a Python function, then partially apply its free variables."""
     decls = Declarations()
     return_type, *arg_types = [resolve_type_annotation_mutate(decls, tp) for tp in get_type_args()]
-    arg_names = signature(fn).parameters
-    scope = object()
-    arg_decls = [
-        TypedExprDecl(tp.to_just(), _LambdaParameter(name, scope=scope))
-        for name, tp in zip(arg_names, arg_types, strict=True)
-    ]
+    parameters = {
+        name: TypedExprDecl(tp.to_just(), LambdaParameterDecl(name))
+        for name, tp in zip(signature(fn).parameters, arg_types, strict=True)
+    }
     with set_current_ruleset(None):
-        res = resolve_literal(
-            return_type, fn(*(RuntimeExpr.__from_values__(decls, a) for a in arg_decls)), Thunk.value(decls)
-        )
-    res_expr = res.__egg_typed_expr__
+        args = (RuntimeExpr.__from_values__(decls, arg) for arg in parameters.values())
+        res = resolve_literal(return_type, fn(*args), Thunk.value(decls))
     decls |= res
-    bound = set(arg_decls)
-    captures = [v for v in collect_unbound_vars(res_expr) if v not in bound]
-
-    # Give each argument a stable position. The partial's Python signature also
-    # needs unique names, so rename a capture if it would hide a parameter.
-    names = set(arg_names)
-    normalized = {}
-    for i, arg in enumerate([*captures, *arg_decls]):
-        name = cast("UnboundVarDecl", arg.expr).name
-        if arg not in bound:
-            while name in names:
-                name = "_" + name
-            names.add(name)
-        normalized[arg] = TypedExprDecl(arg.tp, UnboundVarDecl(name, f"_{i}"))
-    fn_ref = UnnamedFunctionRef(tuple(normalized.values()), replace_typed_expr(res_expr, normalized))
-    fn = RuntimeFunction(Thunk.value(decls), Thunk.value(fn_ref))
-    return UnstableFn(fn, *(RuntimeExpr.__from_values__(decls, v) for v in captures))
+    ref, captures = UnnamedFunctionRef.from_body(parameters, res.__egg_typed_expr__)
+    function = RuntimeFunction(Thunk.value(decls), Thunk.value(ref))
+    return UnstableFn(function, *(RuntimeExpr.__from_values__(decls, arg) for arg in captures))
 
 
 converter(FunctionType, UnstableFn, _convert_function)
