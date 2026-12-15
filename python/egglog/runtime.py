@@ -356,7 +356,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             fn, args = self._collection_call(args, kwargs)
             return fn(*args)
         fn = RuntimeFunction(self.__egg_decls_thunk__, Thunk.value(InitRef(name)), self.__egg_tp__.to_just())
-        return fn(*args, **kwargs)
+        return fn(*args, **kwargs)  # type: ignore[arg-type]
 
     def _collection_call(
         self, args: tuple[object, ...], kwargs: dict[str, object]
@@ -567,7 +567,9 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
     def __egg_ref__(self) -> CallableRef:
         return self.__egg_ref_thunk__()
 
-    def __call__(self, /, *args: object, **kwargs: object) -> RuntimeExpr | None:  # noqa: C901, PLR0912
+    def __call__(  # noqa: C901,PLR0912
+        self, *args: object, _egg_function_types: tuple[TypeOrVarRef, ...] | None = None, **kwargs: object
+    ) -> RuntimeExpr | None:
         from .conversion import resolve_literal  # noqa: PLC0415
 
         if isinstance(self.__egg_bound__, RuntimeExpr):
@@ -577,7 +579,6 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         except Exception as e:
             e.add_note(f"Failed to find callable {self}")
             raise
-        _egg_function_types = cast("tuple[TypeOrVarRef, ...] | None", kwargs.pop("_egg_function_types", None))
         decls = self.__egg_decls__.copy()
         # Special case function application bc we dont support variadic generics yet generally
         if signature == "fn-app":
