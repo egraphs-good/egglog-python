@@ -323,7 +323,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
                 fn_arg, partial_args = fn_arg._collection_call(partial_args, {})
 
             # 1. Call it with the partial args, and use untyped vars for the rest of the args
-            res = cast("Callable", fn_arg)(*partial_args, _egg_function_types=self.__egg_tp__.args)
+            res = cast("Callable", fn_arg)(*partial_args, _egg_function_types=self.__egg_tp__)
             if res is None:
                 msg = "Mutable partial functions are not supported"
                 raise TypeError(msg)
@@ -347,7 +347,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             fn, args = self._collection_call(args, kwargs)
             return fn(*args)
         fn = RuntimeFunction(self.__egg_decls_thunk__, Thunk.value(InitRef(name)), self.__egg_tp__.to_just())
-        return fn(*args, **kwargs)  # type: ignore[arg-type]
+        return fn(*args, **kwargs)
 
     def _collection_call(
         self, args: tuple[object, ...], kwargs: dict[str, object]
@@ -559,7 +559,7 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         return self.__egg_ref_thunk__()
 
     def __call__(  # noqa: C901,PLR0912
-        self, *args: object, _egg_function_types: tuple[TypeOrVarRef, ...] | None = None, **kwargs: object
+        self, /, *args: object, **kwargs: object
     ) -> RuntimeExpr | None:
         from .conversion import resolve_literal  # noqa: PLC0415
 
@@ -570,6 +570,12 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         except Exception as e:
             e.add_note(f"Failed to find callable {self}")
             raise
+        # A user keyword can have the same name. Only partial application passes an UnstableFn type.
+        _egg_function_types = None
+        marker = kwargs.get("_egg_function_types")
+        if isinstance(marker, TypeRefWithVars) and marker.ident == Ident.builtin("UnstableFn"):
+            del kwargs["_egg_function_types"]
+            _egg_function_types = marker.args
         decls = self.__egg_decls__.copy()
         # Special case function application bc we dont support variadic generics yet generally
         if signature == "fn-app":

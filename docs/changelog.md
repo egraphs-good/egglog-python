@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Allow function parameters named `self` or `_egg_function_types` and type `inline_leaves()` as returning an integer [#496](https://github.com/egraphs-good/egglog-python/pull/496).
 - Resolve nested callable annotations on first use and keep importing AnyExpr silent [#495](https://github.com/egraphs-good/egglog-python/pull/495).
 - Preserve extraction errors when formatting fails and flag tree cost models passed to the greedy DAG extractor [#494](https://github.com/egraphs-good/egglog-python/pull/494).
 - **Breaking change** for `Vec`, `Set`, and `MultiSet` constructors. Replace `Vec(a, b)` with `Vec([a, b])` or

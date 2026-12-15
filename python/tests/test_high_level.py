@@ -3545,6 +3545,13 @@ def test_generator_cannot_hide_other_rules() -> None:
         ruleset(None, extra)
 
 
+def test_function_parameters_do_not_collide_with_runtime_keywords() -> None:
+    @function
+    def f(self: i64, _egg_function_types: i64) -> i64: ...
+
+    assert f(self=i64(1), _egg_function_types=i64(2)) == f(i64(1), i64(2))
+
+
 def test_function_application_rejects_extra_arguments() -> None:
     @function
     def double(x: i64) -> i64:
