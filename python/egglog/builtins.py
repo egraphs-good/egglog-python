@@ -598,7 +598,7 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
         args: tuple[T, ...] | None = get_callable_args(self, Set.of)
         if args is not None:
             return set(args)
-        raise ExprValueError(self, "Set(xs) or Set.empty()")
+        raise ExprValueError(self, "Set.of(...)")
 
     __match_args__ = ("value",)
 
@@ -675,7 +675,7 @@ class MultiSet(BuiltinExpr, Generic[T], egg_sort="MultiSet"):
         args: tuple[T, ...] | None = get_callable_args(self, MultiSet.of)
         if args is not None:
             return list(args)
-        raise ExprValueError(self, "MultiSet")
+        raise ExprValueError(self, "MultiSet.of(...)")
 
     __match_args__ = ("value",)
 
@@ -1149,7 +1149,7 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
         args: tuple[T, ...] | None = get_callable_args(self, Vec.of)
         if args is not None:
             return args
-        raise ExprValueError(self, "Vec(xs) or Vec.empty()")
+        raise ExprValueError(self, "Vec.of(...) or Vec.empty()")
 
     __match_args__ = ("value",)
 
