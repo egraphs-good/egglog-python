@@ -339,12 +339,12 @@ def function(*args, **kwargs) -> Any:
     # https://docs.python.org/3.14/howto/free-threading-python.html#frame-objects
     fn_locals = currentframe().f_back.f_locals  # type: ignore[union-attr]
 
-    # If we have any positional args, then we are calling it directly on a function
-    if args:
-        assert len(args) == 1
-        return _FunctionConstructor(fn_locals)(args[0])
-    # otherwise, we are passing some keyword args, so save those, and then return a partial
-    return _FunctionConstructor(fn_locals, **kwargs)
+    if not args:
+        return _FunctionConstructor(fn_locals, **kwargs)
+    if len(args) != 1 or kwargs or not callable(args[0]):
+        msg = "Use @function or @function(...) with keyword options"
+        raise TypeError(msg)
+    return _FunctionConstructor(fn_locals)(args[0])
 
 
 class _ExprMetaclass(type):
@@ -1752,7 +1752,9 @@ class EGraph:
         Registers any number of rewrites or rules.
         """
         if isinstance(command_or_generator, FunctionType):
-            assert not command_likes
+            if command_likes:
+                msg = "Register a rule generator separately from other commands"
+                raise TypeError(msg)
             current_frame = inspect.currentframe()
             assert current_frame
             original_frame = current_frame.f_back
@@ -1859,7 +1861,9 @@ class EGraph:
         """
         runtime_expr = to_runtime_expr(expr)
         typed_expr = runtime_expr.__egg_typed_expr__
-        assert isinstance(typed_expr.expr, CallDecl | GetCostDecl)
+        if not isinstance(typed_expr.expr, CallDecl | GetCostDecl):
+            msg = "lookup_function_value expects a function call or cost lookup"
+            raise TypeError(msg)
         callback_values = self._cost_callback_values
         in_cost_model_callback = callback_values is not None
         if in_cost_model_callback:
@@ -2175,6 +2179,9 @@ def ruleset(
     r = Ruleset(Ident(name, module if name else None) if name is not None else None)
     if rule_or_generator is not None:
         r.register(rule_or_generator, *rules, _increase_frame=True)
+    elif rules:
+        msg = "Pass rules directly to ruleset without a leading None"
+        raise TypeError(msg)
     return r
 
 
@@ -2273,7 +2280,9 @@ class Ruleset(Schedule):
             for r in rules:
                 self.append(r)
         else:
-            assert not rules
+            if rules:
+                msg = "Register a rule generator separately from other rules"
+                raise TypeError(msg)
             current_frame = inspect.currentframe()
             assert current_frame
             original_frame = current_frame.f_back

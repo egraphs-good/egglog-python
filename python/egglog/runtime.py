@@ -326,19 +326,25 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
                 literal = _unary_literal(name, args, kwargs)
             return RuntimeExpr(self.__egg_decls_thunk__, Thunk.value(TypedExprDecl(self.__egg_tp__.to_just(), literal)))
         if name == Ident.builtin("UnstableFn"):
-            assert not kwargs
+            if not args or kwargs:
+                msg = "UnstableFn expects a function followed by positional arguments"
+                raise TypeError(msg)
             fn_arg, *partial_args = args
             del args
             # Assumes we don't have types set for UnstableFn w/ generics, that they have to be inferred
 
             # 1. Call it with the partial args, and use untyped vars for the rest of the args
             res = cast("Callable", fn_arg)(*partial_args, _egg_function_types=self.__egg_tp__.args)
-            assert res is not None, "Mutable partial functions not supported"
+            if res is None:
+                msg = "Mutable partial functions are not supported"
+                raise TypeError(msg)
             # 2. Use the inferred return type and inferred rest arg types as the types of the function, and
             #    the partially applied args as the args.
             call = (res_typed_expr := res.__egg_typed_expr__).expr
             return_tp = res_typed_expr.tp
-            assert isinstance(call, CallDecl), "partial function must be a call"
+            if not isinstance(call, CallDecl):
+                msg = "A partial application must produce a function call"
+                raise TypeError(msg)
             # Clip off the remaining arguments
             captured_args = len(partial_args) + int(
                 isinstance(fn_arg, RuntimeFunction) and isinstance(fn_arg.__egg_bound__, RuntimeExpr)
@@ -549,7 +555,9 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         if signature == "fn-app":
             fn, *rest_args = args
             args = tuple(rest_args)
-            assert not kwargs
+            if kwargs:
+                msg = "UnstableFn calls take only positional arguments"
+                raise TypeError(msg)
             assert isinstance(fn, RuntimeExpr)
             decls.update(fn)
             function_value = fn.__egg_typed_expr__

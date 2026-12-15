@@ -1251,7 +1251,7 @@ converter(MethodType, UnstableFn, lambda m: UnstableFn[*get_type_args()](m.__fun
 # Ignore PLW0108.
 converter(RuntimeFunction, UnstableFn, lambda rf: UnstableFn[*get_type_args()](rf))  # type: ignore[operator, misc]
 # converter(RuntimeClass, UnstableFn, lambda rc: UnstableFn[*get_type_args()](rc))  # type: ignore[operator, misc]
-converter(partial, UnstableFn, lambda p: UnstableFn[*get_type_args()](p.func, *p.args))  # type: ignore[operator, misc]
+converter(partial, UnstableFn, lambda p: UnstableFn[*get_type_args()](p.func, *p.args, **p.keywords))  # type: ignore[operator, misc]
 
 
 def _convert_function(fn: FunctionType) -> UnstableFn:

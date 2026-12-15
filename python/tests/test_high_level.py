@@ -3337,6 +3337,37 @@ def test_dynamic_cost_rejects_an_incompatible_overload_without_recording_it() ->
     assert not egraph.has_custom_cost(Rational.__add__)
 
 
+def test_generator_cannot_hide_other_rules() -> None:
+    def generate():
+        yield rule().then(relation("first")())
+
+    extra = rule().then(relation("second")())
+    with pytest.raises(TypeError, match="generator"):
+        EGraph().register(generate, extra)
+    with pytest.raises(TypeError, match="generator"):
+        ruleset(generate, extra)
+    with pytest.raises(TypeError):
+        ruleset(None, extra)
+
+
+def test_function_application_rejects_extra_arguments() -> None:
+    @function
+    def double(x: i64) -> i64:
+        return x + x
+
+    with pytest.raises(TypeError):
+        function(double, double)  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        function(double, cost=1)  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        convert(partial(double, x=i64(1)), UnstableFn[i64])
+    with pytest.raises(TypeError):
+        UnstableFn(double, x=i64(1))  # type: ignore[call-overload]
+    fn = UnstableFn(double)
+    with pytest.raises(TypeError):
+        fn(_0=i64(1))  # type: ignore[call-arg]
+
+
 def test_actions_require_function_calls() -> None:
     with pytest.raises(TypeError, match="set_cost"):
         set_cost(i64(1), 3)
