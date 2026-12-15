@@ -223,7 +223,7 @@ class TraverseContext:
                     if isinstance(de, DefaultRewriteDecl):
                         continue
                     self(de)
-            case CallDecl(ref, exprs, _) | GetCostDecl(ref, exprs):
+            case CallDecl(ref, exprs, _) | GetCostDecl(CallDecl(ref, exprs)):
                 match ref:
                     case UnnamedFunctionRef(_, res):
                         self(res)
@@ -421,8 +421,8 @@ class PrettyContext:
                 return str(value), "value"
             case DummyDecl():
                 return "__InternalDummyValueShouldNotBeSeenOpenAnIssue()", "dummy"
-            case GetCostDecl(ref, args):
-                return f"get_cost({self(CallDecl(ref, args))})", "get_cost"
+            case GetCostDecl(call):
+                return f"get_cost({self(call)})", "get_cost"
             case EGraphDecl() as eg:
                 return f"EGraph({', '.join(map(self, eg.to_actions))}).freeze()", "egraph"
             case TypedExprDecl(tp, expr):

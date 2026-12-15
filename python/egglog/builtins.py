@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial, reduce
 from inspect import signature
+from itertools import count
 from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias, TypeVar, Unpack, cast, overload
 
@@ -1254,6 +1255,9 @@ converter(RuntimeFunction, UnstableFn, lambda rf: UnstableFn[*get_type_args()](r
 converter(partial, UnstableFn, lambda p: UnstableFn[*get_type_args()](p.func, *p.args))  # type: ignore[operator, misc]
 
 
+_lambda_bindings = count()
+
+
 def _convert_function(fn: FunctionType) -> UnstableFn:
     """
     Converts a function type to an unstable function. This function will be an anon function in egglog.
@@ -1266,8 +1270,11 @@ def _convert_function(fn: FunctionType) -> UnstableFn:
     decls = Declarations()
     return_type, *arg_types = [resolve_type_annotation_mutate(decls, tp) for tp in get_type_args()]
     arg_names = [p.name for p in signature(fn).parameters.values()]
+    # A nested lambda can reuse a name and a type from its enclosing scope.
+    # Keep its arguments distinct until we assign positions below.
     arg_decls = [
-        TypedExprDecl(tp.to_just(), UnboundVarDecl(name)) for name, tp in zip(arg_names, arg_types, strict=True)
+        TypedExprDecl(tp.to_just(), UnboundVarDecl(name, binding=next(_lambda_bindings)))
+        for name, tp in zip(arg_names, arg_types, strict=True)
     ]
     with set_current_ruleset(None):
         res = resolve_literal(
@@ -1276,15 +1283,23 @@ def _convert_function(fn: FunctionType) -> UnstableFn:
     res_expr = res.__egg_typed_expr__
     decls |= res
     # these are all the args that appear in the body that are not bound by the args of the function
-    unbound_vars = list(collect_unbound_vars(res_expr) - set(arg_decls))
+    bound = set(arg_decls)
+    unbound_vars = [v for v in collect_unbound_vars(res_expr) if v not in bound]
+    used_names = set(arg_names)
+    capture_names: list[str] = []
+    for i, typed_arg in enumerate(unbound_vars):
+        name = cast("UnboundVarDecl", typed_arg.expr).name
+        if name in used_names:
+            name = f"_{name}_{i}"
+            while name in used_names:
+                name += "_"
+        used_names.add(name)
+        capture_names.append(name)
     # prefix the args with them
     all_args = tuple(unbound_vars + arg_decls)
     normalized_args = tuple(
-        TypedExprDecl(
-            typed_arg.tp,
-            UnboundVarDecl(cast("UnboundVarDecl", typed_arg.expr).name, f"_{i}"),
-        )
-        for i, typed_arg in enumerate(all_args)
+        TypedExprDecl(typed_arg.tp, UnboundVarDecl(name, f"_{i}"))
+        for i, (typed_arg, name) in enumerate(zip(all_args, (*capture_names, *arg_names), strict=True))
     )
     res_expr = replace_typed_expr(res_expr, dict(zip(all_args, normalized_args, strict=True)))
     fn_ref = UnnamedFunctionRef(normalized_args, res_expr)

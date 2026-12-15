@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from functools import partial
 from typing import ClassVar, TypeAlias
 
@@ -413,3 +414,61 @@ class TestNormalFns:
         egglog = egraph.as_egglog_string
         assert "_lambda_0" in egglog
         assert "_lambda_1" in egglog
+
+
+def test_nested_lambda_distinguishes_shadowed_parameter() -> None:
+    def subtract_from(x: i64) -> UnstableFn[i64, i64]:
+        outer = x
+        return convert(lambda x: outer - x, UnstableFn[i64, i64])
+
+    tp = UnstableFn[UnstableFn[i64, i64], i64]
+    fn = convert(subtract_from, tp)
+    assert EGraph().extract(fn(i64(7))(i64(2))) == i64(5)
+
+
+def test_lambda_argument_survives_copying() -> None:
+    fn = convert(lambda x: deepcopy(x), UnstableFn[i64, i64])
+    assert EGraph().extract(fn(i64(3))) == i64(3)
+
+
+def test_lambda_binds_arguments_inside_a_cost_lookup() -> None:
+    class Box(Expr):
+        def __init__(self, x: i64) -> None: ...
+
+    g = EGraph(set_cost(Box(i64(3)), 11))
+    cost = convert(lambda x: get_cost(Box(x)), UnstableFn[i64, i64])
+    assert g.extract(cost(i64(3))) == i64(11)
+    read = get_cost(Box(i64(3)))
+    assert deepcopy(read) == read
+
+
+def test_deep_lambda_conversion() -> None:
+    def chain(x: i64) -> i64:
+        for _ in range(1_200):
+            x = x + 1
+        return x
+
+    def costs(x: i64) -> i64:
+        for _ in range(600):
+            x = get_cost(x + 1)
+        return x
+
+    assert isinstance(convert(chain, UnstableFn[i64, i64]), UnstableFn)
+    assert convert(costs, UnstableFn[i64, i64]) == convert(costs, UnstableFn[i64, i64])
+
+
+def test_repeated_conversion_preserves_capture_order() -> None:
+    def build(x: i64, y: i64) -> UnstableFn[i64, i64]:
+        return convert(lambda z: x - y + z, UnstableFn[i64, i64])
+
+    functions = [convert(build, UnstableFn[UnstableFn[i64, i64], i64, i64]) for _ in range(32)]
+    assert len(set(functions)) == 1
+    assert EGraph().extract(functions[0](i64(7), i64(2))(i64(4))) == i64(9)
+
+
+def test_closure_captures_follow_first_use() -> None:
+    x, y, z = vars_("x y z", i64)
+    fn = convert(lambda a: z - y + a + x - z, UnstableFn[i64, i64])
+    captured = fn.value
+    assert isinstance(captured, partial)
+    assert captured.args == (z, y, x)
