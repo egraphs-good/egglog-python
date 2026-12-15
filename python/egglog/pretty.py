@@ -329,7 +329,11 @@ class PrettyContext:
         if n_parents > 1 and (
             n_parents * line_diff > MAX_LINE_LENGTH
             # Repeating a small subexpression can expand a shared function body exponentially.
-            or (self.local and isinstance(decl, TypedExprDecl) and isinstance(decl.expr, (CallDecl, GetCostDecl)))
+            or (
+                self.local
+                and isinstance(decl, TypedExprDecl)
+                and isinstance(decl.expr, CallDecl | PartialCallDecl | GetCostDecl)
+            )
             # Schedulers with multiple parents need to be the same object, b/c are created with hidden UUIDs
             or tp_name == "scheduler"
         ):
@@ -618,7 +622,7 @@ class PrettyContext:
                 fn = name
             case UnnamedFunctionRef():
                 res = self._pretty_function_body(ref, args)
-                return f"({res})" if parens else res
+                return f"({res})" if parens and not res.isidentifier() else res
             case (
                 ClassMethodRef(Ident(class_name), method_name)
                 | MethodRef(Ident(class_name), method_name)

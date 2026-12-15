@@ -468,6 +468,16 @@ def test_printed_function_shares_work_inside_the_body() -> None:
     assert EGraph().extract(rebuilt(i64(7))(i64(2))) == i64(1152)
 
 
+def test_printed_composition_reuses_the_inner_function() -> None:
+    tp = UnstableFn[i64, i64]
+    step = convert(lambda x: (x + 1) * (x + 1), tp)
+    twice = convert(lambda x: step(step(x)), tp)
+    text = str(convert(lambda x: twice(twice(x)), tp))
+    assert text.count("*") == 1
+    rebuilt = convert(_run_printed_function(text), tp)
+    assert EGraph().extract(rebuilt(i64(0))) == i64(676)
+
+
 def test_printed_function_with_a_long_chain() -> None:
     def chain(x: i64) -> i64:
         for _ in range(512):
