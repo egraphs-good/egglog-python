@@ -548,8 +548,7 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
 
     @method(egg_fn="map-of")
     @classmethod
-    def of(cls, *items: T | V) -> Map[T, V]:
-        """Build a map from alternating keys and values."""
+    def of(cls, *items: T | V) -> Map[T, V]: ...
 
     @method(egg_fn="map-empty")
     @classmethod

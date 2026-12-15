@@ -29,6 +29,7 @@ from .type_constraint_solver import *
 __all__ = [
     "ALWAYS_MUTATES_SELF",
     "ALWAYS_PRESERVED",
+    "COLLECTION_OF_REFS",
     "DUMMY_VALUE",
     "LIT_IDENTS",
     "NUMERIC_BINARY_METHODS",
@@ -45,6 +46,7 @@ __all__ = [
 
 UNIT_IDENT = Ident.builtin("Unit")
 COLLECTION_IDENTS = {Ident.builtin(name) for name in ("Vec", "Set", "MultiSet", "Map")}
+COLLECTION_OF_REFS = {ClassMethodRef(ident, "of") for ident in COLLECTION_IDENTS}
 MAP_IDENT = Ident.builtin("Map")
 # Match the terms Rust extracts. Empty vectors already extract as vec-empty.
 _EMPTY_ALIASES: dict[CallableRef, CallableRef] = {
@@ -630,12 +632,7 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         else:
             bound_tp_params = ()
         arg_types = signature.argument_types(len(args))
-        collection_partial = (
-            _egg_function_types is not None
-            and isinstance(self.__egg_ref__, ClassMethodRef)
-            and self.__egg_ref__.ident in COLLECTION_IDENTS
-            and signature.var_arg_types
-        )
+        collection_partial = _egg_function_types is not None and self.__egg_ref__ in COLLECTION_OF_REFS
         if collection_partial and _egg_function_types:
             result = _egg_function_types[0].to_just()
             if (

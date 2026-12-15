@@ -665,8 +665,8 @@ def _fn_decl(  # noqa: C901, PLR0912
 
     if _last_param_variable(params):
         *params, var_arg_param = params
-        # Python annotates *items with a single type. Map.of repeats a key type and a value type.
-        if ref == ClassMethodRef(Ident.builtin("Map"), "of"):
+        # Each .of repeats the collection's type parameters: (T,) or (K, V).
+        if isinstance(ref, ClassMethodRef) and ref in COLLECTION_OF_REFS:
             var_arg_types = decls.get_parameterized_class(ref.ident).args
         else:
             var_arg_types = (resolve_type_annotation_mutate(decls, hints[var_arg_param.name]),)
