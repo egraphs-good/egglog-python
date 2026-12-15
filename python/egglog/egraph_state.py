@@ -11,6 +11,7 @@ import tempfile
 import weakref
 from base64 import standard_b64decode, standard_b64encode
 from dataclasses import InitVar, dataclass, field, replace
+from itertools import chain, cycle
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, assert_never, cast, overload
 from uuid import UUID
@@ -1626,31 +1627,22 @@ class EGraphState:
                         ),
                     ),
                 )
-            case "Map":
-                entries = self.egraph.value_to_map(value)
-                return CallDecl(
-                    InitRef(tp.ident),
-                    tuple(
-                        TypedExprDecl(item_tp, self.value_to_expr(item_tp, item))
-                        for pair in entries.items()
-                        for item_tp, item in zip(tp.args, pair, strict=True)
-                    ),
-                    () if entries else tp.args,
-                )
-            case "Set" | "Vec" | "MultiSet":
+            case "Map" | "Set" | "Vec" | "MultiSet":
+                xs: Iterable[bindings.Value]
                 match tp.ident.name:
+                    case "Map":
+                        xs = chain.from_iterable(self.egraph.value_to_map(value).items())
                     case "Set":
                         xs = self.egraph.value_to_set(value)
                     case "Vec":
                         xs = self.egraph.value_to_vec(value)
                     case "MultiSet":
                         xs = self.egraph.value_to_multiset(value)
-                (v_tp,) = tp.args
-                return CallDecl(
-                    ClassMethodRef(tp.ident, "of"),
-                    tuple(TypedExprDecl(v_tp, self.value_to_expr(v_tp, x)) for x in xs),
-                    () if xs else tp.args,
+                # Repeat the element type, or alternate the key and value types for Map.of.
+                children = tuple(
+                    TypedExprDecl(t, self.value_to_expr(t, x)) for x, t in zip(xs, cycle(tp.args), strict=False)
                 )
+                return CallDecl(ClassMethodRef(tp.ident, "of"), children, () if children else tp.args)
             case "UnstableFn":
                 _names, _args = self.egraph.value_to_function(value)
                 return_tp, *arg_types = tp.args

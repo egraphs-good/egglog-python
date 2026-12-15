@@ -99,7 +99,7 @@ def test_collection_args_types():
     assert_type(get_callable_args(Vec([x]), Vec.of), tuple[i64, ...] | None)
     assert_type(get_callable_args(Set.of(x), Set[i64].of), tuple[i64, ...] | None)
     assert_type(get_callable_args(MultiSet.of(x), MultiSet.of), tuple[i64, ...] | None)
-    assert_type(get_callable_args(Map({x: y}), Map[i64, String]), tuple[i64 | String, ...] | None)
+    assert_type(get_callable_args(Map({x: y}), Map[i64, String].of), tuple[i64 | String, ...] | None)
 
 
 def test_callable_generic_applied_method():

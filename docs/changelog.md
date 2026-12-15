@@ -10,9 +10,9 @@ _This project uses semantic versioning_
   Printed expressions and `get_callable_fn` now use `Vec.of`, `Set.of`, and `MultiSet.of`.
   Update partial applications in the same way, for example `UnstableFn(Vec[i64], [a, b])`.
 - Construct `Map` from a mapping, an iterable of key-value pairs, or keyword arguments.
-  `Map.empty()` and `Set.empty()` now build the same calls as `Map()` and `Set.of()`, including for inspection.
-  Extracted maps now use `Map(...)` instead of a chain of `.insert()` calls.
-  `get_callable_args(expr, Map)` returns alternating keys and values. [#493](https://github.com/egraphs-good/egglog-python/pull/493).
+  Like the other collections, maps print and extract as `Map.of(...)` with alternating keys and values.
+  `Map.empty()` and `Set.empty()` build `Map.of()` and `Set.of()`.
+  `get_callable_args(expr, Map.of)` returns alternating keys and values. [#493](https://github.com/egraphs-good/egglog-python/pull/493).
 - Keep captured values distinct from parameters of the same name when printing functions [#492](https://github.com/egraphs-good/egglog-python/pull/492).
 - Reject invalid function, conversion and registration arguments consistently with and without `python -O` [#491](https://github.com/egraphs-good/egglog-python/pull/491).
 - Keep literal constructors consistent with their declared types, including `f64(2)` and `value=`, and reject invalid arguments even under `python -O` [#490](https://github.com/egraphs-good/egglog-python/pull/490).

@@ -48,7 +48,7 @@ COLLECTION_IDENTS = {Ident.builtin(name) for name in ("Vec", "Set", "MultiSet", 
 MAP_IDENT = Ident.builtin("Map")
 # Match the terms Rust extracts. Empty vectors already extract as vec-empty.
 _EMPTY_ALIASES: dict[CallableRef, CallableRef] = {
-    ClassMethodRef(MAP_IDENT, "empty"): InitRef(MAP_IDENT),
+    ClassMethodRef(MAP_IDENT, "empty"): ClassMethodRef(MAP_IDENT, "of"),
     ClassMethodRef(Ident.builtin("Set"), "empty"): ClassMethodRef(Ident.builtin("Set"), "of"),
 }
 LIT_IDENTS = {Ident.builtin(name) for name in ("Unit", "PyObject", "i64", "f64", "Bool", "String")}
@@ -387,8 +387,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         except TypeError:
             raise TypeError(msg) from None
         if is_map:
-            fn = RuntimeFunction(self.__egg_decls_thunk__, Thunk.value(InitRef(ident)), self.__egg_tp__.to_just())
-            return fn, tuple(item for k, v in itertools.chain(entries, kwargs.items()) for item in (k, v))
+            entries = (item for k, v in itertools.chain(entries, kwargs.items()) for item in (k, v))
         return cast("RuntimeFunction", self.of), tuple(entries)
 
     def __dir__(self) -> Iterable[str]:
@@ -633,7 +632,7 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         arg_types = signature.argument_types(len(args))
         collection_partial = (
             _egg_function_types is not None
-            and isinstance(self.__egg_ref__, (ClassMethodRef, InitRef))
+            and isinstance(self.__egg_ref__, ClassMethodRef)
             and self.__egg_ref__.ident in COLLECTION_IDENTS
             and signature.var_arg_types
         )
