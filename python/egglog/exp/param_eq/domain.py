@@ -18,9 +18,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import TypeAlias, TypeVar, cast
-
-from typing_extensions import TypeIs
+from typing import TypeAlias, TypeIs, TypeVar, cast
 
 from egglog import *
 

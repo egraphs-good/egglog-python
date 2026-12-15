@@ -22,7 +22,6 @@ jobs:
         py:
           - "3.14"
           - "3.13"
-          - "3.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
@@ -87,17 +86,15 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          # Work around import-time SciPy/sklearn segfaults on the codspeed ARM64 Python 3.13 runner.
-          python-version: "3.12"
+          python-version-file: ".python-version"
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           enable-cache: true
-          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@ebb3d1676050bfd0971c36c1e215b5751473994d # 1.96.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: |
           export UV_PROJECT_ENVIRONMENT="${pythonLocation}"
-          uv sync --extra test --locked --python 3.12
+          uv sync --extra test --locked --python "${pythonLocation}/bin/python"
       - uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
         with:
           token: ${{ secrets.CODSPEED_TOKEN }}

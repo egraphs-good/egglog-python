@@ -20,6 +20,7 @@ from typing import (
     Generic,
     Literal,
     Never,
+    ParamSpec,
     Protocol,
     Self,
     TypeAlias,
@@ -36,7 +37,7 @@ from warnings import warn
 
 import graphviz
 from opentelemetry import trace
-from typing_extensions import ParamSpec, TypeForm
+from typing_extensions import TypeForm
 
 from . import bindings
 from ._tracing import call_with_current_trace
@@ -2889,7 +2890,7 @@ def get_current_ruleset() -> Ruleset | None:
 
 
 @contextlib.contextmanager
-def set_current_ruleset(r: Ruleset | None) -> Generator[None, None, None]:
+def set_current_ruleset(r: Ruleset | None) -> Generator[None]:
     token: Token[Ruleset | None] = _CURRENT_RULESET.set(r)
     try:
         yield
@@ -2901,7 +2902,7 @@ def set_current_ruleset(r: Ruleset | None) -> Generator[None, None, None]:
 def _cost_model_callback_values(
     egraph: EGraph,
     values: dict[TypedExprDecl, bindings.Value],
-) -> Generator[None, None, None]:
+) -> Generator[None]:
     """Make raw callback values available to read-only table lookups without evaluating expressions."""
     # Values belong to the physical e-graph borrow, not Python's ambient context.
     # Restore any outer callback scope if callback setup is nested.

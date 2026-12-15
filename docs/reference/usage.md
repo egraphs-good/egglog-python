@@ -2,7 +2,7 @@
 
 ## Installation
 
-`egglog` supports CPython 3.12, 3.13, and 3.14, with beta support for
+`egglog` supports CPython 3.13 and 3.14, with beta support for
 free-threaded CPython 3.14t. Python version support follows
 [SPEC 0](https://scientific-python.org/specs/spec-0000/). The examples below
 create an isolated environment first so that new installs do not depend on
@@ -11,7 +11,7 @@ packages already present on your machine.
 With `pip`:
 
 ```shell
-python3.14 -m venv .venv  # or any supported Python 3.12-3.14
+python3.14 -m venv .venv  # or Python 3.13
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install egglog
@@ -30,7 +30,7 @@ uv run python -c "from egglog import EGraph; EGraph(); print('egglog ok')"
 With `uv` in a standalone virtual environment:
 
 ```shell
-uv venv --python 3.14 .venv  # or any supported Python 3.12-3.14
+uv venv --python 3.14 .venv  # or Python 3.13
 uv pip install --python .venv/bin/python egglog
 .venv/bin/python -c "from egglog import EGraph; EGraph(); print('egglog ok')"
 ```
