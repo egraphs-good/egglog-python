@@ -92,7 +92,8 @@ def pretty_decl(
 ) -> str:
     """Print the declaration as a final expression preceded by any statements it needs."""
     pretty = PrettyContext(decls)
-    pretty.traversal(decl, toplevel=True)
+    if ruleset_ident is None:  # A named ruleset prints just its name.
+        pretty.traversal(decl, toplevel=True)
     expr = pretty.render(decl, ruleset_ident=ruleset_ident)
     if wrapping_fn:
         expr = f"{wrapping_fn}({expr})"
@@ -193,7 +194,7 @@ class TraverseContext:
             self.parents[node.expr] += 1
             depth = max((self.depths[a] for a in args), default=0) + 1
             # Split long chains before Python runs out of parser or recursion depth.
-            self.depths[node] = 0 if depth >= 32 else depth
+            self.depths[node] = 0 if depth >= 96 else depth
             match node.expr:
                 case LetRefDecl(name):
                     self.references.add(name)
