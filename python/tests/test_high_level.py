@@ -2050,10 +2050,12 @@ def test_map_constructor():
     assert Map[String, i64]().value == {}
     pairs = [(a, i64(1)), (b, i64(2)), (a, i64(3))]
     expr = Map(iter(pairs))
-    assert get_callable_args(expr, Map) == (a, i64(1), b, i64(2), a, i64(3))
+    assert expr.value == Map[String, i64].of(a, i64(1), b, i64(2), a, i64(3)).value
+    assert get_callable_fn(expr) == Map.of
+    assert get_callable_args(expr, Map.of) == (a, i64(1), b, i64(2), a, i64(3))
     assert expr.value == {a: i64(3), b: i64(2)}
     extracted = EGraph().extract(expr)
-    assert get_callable_fn(extracted) == Map
+    assert get_callable_fn(extracted) == Map.of
     assert extracted.value == expr.value
     mixed = Map({a: i64(1)}).insert(b, i64(2)).insert(a, i64(3))
     assert get_callable_args(mixed, Map.insert) is not None
@@ -2079,6 +2081,8 @@ def test_map_keywords_and_conversion():
             Map(invalid)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="positional"):
         Map({}, {})  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="groups of 2"):
+        Map[String, i64].of(String("missing"))
     with pytest.raises(ValueError, match="unpack"):
         Map([(i64(1),)])  # type: ignore[arg-type]
 
@@ -2201,7 +2205,7 @@ class TestEval:
 
         empty_inner_expr = Map[Map[String, BigRat], f64].empty().insert(Map[String, BigRat].empty(), f64(1.0))
         extracted_empty_inner = EGraph().extract(empty_inner_expr)
-        assert "Map[String, BigRat]()" in str(extracted_empty_inner)
+        assert "Map[String, BigRat].of()" in str(extracted_empty_inner)
         assert eval(str(extracted_empty_inner)) == extracted_empty_inner
 
     def test_multiset(self):
