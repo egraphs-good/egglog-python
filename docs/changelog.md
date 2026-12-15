@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Preserve extraction errors when formatting fails and flag tree cost models passed to the greedy DAG extractor [#494](https://github.com/egraphs-good/egglog-python/pull/494).
 - **Breaking change** for `Vec`, `Set`, and `MultiSet` constructors. Replace `Vec(a, b)` with `Vec([a, b])` or
   `Vec.of(a, b)`. For a single element, use `Vec([a])` or `Vec.of(a)`. Replace `Vec(*xs)` with `Vec(xs)`.
   Use explicit types for empty collections or plain Python values, as in `Vec[i64]()` or `Vec[i64]([1, 2])`.

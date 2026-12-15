@@ -1326,9 +1326,20 @@ class EGraph:
         expr: BASE_EXPR,
         /,
         include_cost: Literal[False] = False,
-        cost_model: TreeCostModel | DagCostModel | None = None,
+        cost_model: TreeCostModel[Any] | DagCostModel[Any] | None = None,
         *,
-        extractor: ExtractionMode = "tree",
+        extractor: Literal["tree"] = "tree",
+    ) -> BASE_EXPR: ...
+
+    @overload
+    def extract(
+        self,
+        expr: BASE_EXPR,
+        /,
+        include_cost: Literal[False] = False,
+        cost_model: DagCostModel[Any] | None = None,
+        *,
+        extractor: ExtractionMode,
     ) -> BASE_EXPR: ...
 
     @overload
@@ -1350,7 +1361,7 @@ class EGraph:
         include_cost: Literal[True],
         cost_model: TreeCostModel[COST],
         *,
-        extractor: ExtractionMode = "tree",
+        extractor: Literal["tree"] = "tree",
     ) -> tuple[BASE_EXPR, COST]: ...
 
     @overload
@@ -1474,7 +1485,8 @@ class EGraph:
             try:
                 outputs = self._state.run_program(cmd)
             except BaseException as e:
-                e.add_note("while extracting: " + ", ".join(map(str, runtime_exprs)))
+                with contextlib.suppress(Exception):  # Formatting a Python object can itself raise.
+                    e.add_note("while extracting: " + ", ".join(map(str, runtime_exprs)))
                 raise
             if len(outputs) != 1 or not isinstance(outputs[0], bindings.UserDefinedOutput):
                 msg = "multi-extract returned unexpected command outputs"
@@ -1557,7 +1569,8 @@ class EGraph:
         try:
             return self._state.run_program(cmd)[0]
         except BaseException as e:
-            e.add_note("while extracting: " + str(expr))
+            with contextlib.suppress(Exception):  # Formatting a Python object can itself raise.
+                e.add_note("while extracting: " + str(expr))
             raise
 
     @_TRACER.start_as_current_span("push")
