@@ -1652,6 +1652,18 @@ class TestPyObject:
     def test_eval(self):
         assert EGraph().extract(py_eval("x + y", {"x": 10, "y": 20}, {})).value == 30
 
+    def test_extract_error_survives_broken_repr(self) -> None:
+        class Unprintable:
+            def __repr__(self) -> str:
+                msg = "cannot format"
+                raise ValueError(msg)
+
+        expr = py_eval("1 / 0", {"x": Unprintable()})
+        with pytest.raises(ZeroDivisionError):
+            EGraph().extract(expr)
+        with pytest.raises(ZeroDivisionError):
+            EGraph().extract_multiple([expr], 1)
+
     @pytest.mark.xfail(reason="cant pickle locals")
     def test_eval_local(self):
         x = "hi"
@@ -4052,6 +4064,7 @@ class TestCustomExtract:
         )
 
         if model_kind == "tree":
+            assert extractor == "tree"
             result, cost = egraph.extract(
                 DynamicCostExpr(2), include_cost=True, cost_model=default_cost_model, extractor=extractor
             )
@@ -4320,6 +4333,7 @@ class TestCustomExtract:
             return default_cost_model(callback_egraph, node, [])
 
         if model_kind == "tree":
+            assert extractor == "tree"
 
             def tree_cost(callback_egraph: EGraph, node: BaseExpr, children_costs: list[int]) -> int:
                 return marginal_cost(callback_egraph, node) + sum(children_costs)
@@ -4349,7 +4363,7 @@ class TestCustomExtract:
 
     def test_tree_cost_model_rejected_by_greedy_dag(self):
         with pytest.raises(TypeError, match="requires a DagCostModel"):
-            EGraph().extract(i64(1), cost_model=default_cost_model, extractor="greedy-dag")
+            EGraph().extract(i64(1), cost_model=default_cost_model, extractor="greedy-dag")  # type: ignore[call-overload]
 
     def test_dag_marginal_error_bubbles(self):
         def marginal_cost(egraph: EGraph, expr: BaseExpr) -> int:
