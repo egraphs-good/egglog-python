@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Keep captured values and shared expressions in scope when printing functions and split long expressions into local assignments [#492](https://github.com/egraphs-good/egglog-python/pull/492).
 - Reject invalid function, conversion and registration arguments consistently with and without `python -O` [#491](https://github.com/egraphs-good/egglog-python/pull/491).
 - Keep literal constructors consistent with their declared types, including `f64(2)` and `value=`, and reject invalid arguments even under `python -O` [#490](https://github.com/egraphs-good/egglog-python/pull/490).
 - Raise `TypeError` if the target of `set_`, `set_cost`, `delete` or `subsume` is a literal or variable, even under `python -O` [#489](https://github.com/egraphs-good/egglog-python/pull/489).

@@ -7,16 +7,13 @@ from __future__ import annotations
 import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeAlias, assert_never
+from textwrap import indent
+from typing import TypeAlias, assert_never
 
 import black
 import cloudpickle
 
 from .declarations import *
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
 
 __all__ = [
     "BINARY_METHODS",
@@ -93,15 +90,10 @@ AllDecls: TypeAlias = (
 def pretty_decl(
     decls: Declarations, decl: AllDecls, *, wrapping_fn: str | None = None, ruleset_ident: Ident | None = None
 ) -> str:
-    """
-    Pretty print a decleration.
-
-    This will use re-format the result and put the expression on the last line, preceeded by the statements.
-    """
-    traverse = TraverseContext(decls)
-    traverse(decl, toplevel=True)
-    pretty = traverse.pretty()
-    expr = pretty(decl, ruleset_ident=ruleset_ident)
+    """Print the declaration as a final expression preceded by any statements it needs."""
+    pretty = PrettyContext(decls)
+    pretty.traversal(decl, toplevel=True)
+    expr = pretty.render(decl, ruleset_ident=ruleset_ident)
     if wrapping_fn:
         expr = f"{wrapping_fn}({expr})"
     program = "\n".join([*pretty.statements, expr])
@@ -135,6 +127,10 @@ def pretty_callable_ref(
     if ref == FunctionRef(Ident.builtin("!=")):
         return "!="
 
+    if isinstance(ref, UnnamedFunctionRef):
+        body = pretty_decl(decls, PartialCallDecl(CallDecl(ref)))
+        return f"({body})({', '.join([ARG_STR] * len(ref.args))})" if include_all_args else body
+
     # Pass in three dummy args, which are the max used for any operation that
     # is not a generic function call
     signature = decls.get_callable_decl(ref).signature
@@ -149,12 +145,14 @@ def pretty_callable_ref(
     if isinstance(signature, FunctionSignature):
         args = [TypedExprDecl(concrete_type(tp), UnboundVarDecl(ARG_STR)) for tp in signature.arg_types]
     else:
-        args = [TypedExprDecl(JustTypeRef(Ident.builtin("Unit")), UnboundVarDecl(ARG_STR)) for _ in range(3)]
-    while len(args) < 3:
-        args.append(TypedExprDecl(JustTypeRef(Ident.builtin("Unit")), UnboundVarDecl(ARG_STR)))
+        args = []
+    args.extend(
+        TypedExprDecl(JustTypeRef(Ident.builtin("Unit")), UnboundVarDecl(ARG_STR)) for _ in range(3 - len(args))
+    )
+    context = PrettyContext(decls)
     if first_arg is not None:
         args[0] = first_arg
-    context = PrettyContext(decls, defaultdict(lambda: 0))
+        context.traversal(first_arg)
     res = context._call_inner(ref, args, bound_tp_params=bound_tp_params, parens=False)
     # Either returns a function or a function with args. If args are provided, they would just be called,
     # on the function, so return them, because they are dummies
@@ -165,33 +163,65 @@ def pretty_callable_ref(
             assert isinstance(signature, FunctionSignature)
             correct_args = args[: len(signature.arg_types)]
             return f"{res[0]}({', '.join(context(a, parens=False, unwrap_lit=res[2]) for a in correct_args)})"
-        return res[0]
-    return res
+        res = res[0]
+    return "\n".join([*context.statements, res])
 
 
-# TODO: Add a different pretty callable ref that doesnt fill in wholes but instead returns the function
-# so that things like Math.__add__ will be represented properly
+# TODO: Print callable references such as Math.__add__ without placeholder arguments.
 
 
 @dataclass
 class TraverseContext:
-    """
-    State for traversing expressions (or declerations that contain expressions), so we can know how many parents each
-    expression has.
-    """
-
-    decls: Declarations
+    """Count uses and collect names separately in each function body."""
 
     # All expressions we have seen (incremented the parent counts of all children)
     _seen: set[AllDecls] = field(default_factory=set)
     # The number of parents for each expressions
     parents: Counter[AllDecls] = field(default_factory=Counter)
 
-    def pretty(self) -> PrettyContext:
-        """
-        Create a pretty context from the state of this traverse context.
-        """
-        return PrettyContext(self.decls, self.parents)
+    # The names a local parameter or temporary would hide.
+    references: set[str] = field(default_factory=set)
+    # Number of nested expressions until the next temporary.
+    depths: dict[TypedExprDecl, int] = field(default_factory=dict)
+    functions: dict[UnnamedFunctionRef, TraverseContext] = field(default_factory=dict)
+
+    def _visit_expr(self, root: TypedExprDecl) -> None:
+        for node, args in root.postorder():
+            if node in self.depths:
+                continue
+            self.parents.update(args)
+            self.parents[node.expr] += 1
+            depth = max((self.depths[a] for a in args), default=0) + 1
+            # Split long chains before Python runs out of parser or recursion depth.
+            self.depths[node] = 0 if depth >= 32 else depth
+            match node.expr:
+                case LetRefDecl(name):
+                    self.references.add(name)
+                case GetCostDecl(ref):
+                    self.references.add("get_cost")
+                    self._visit_ref(ref, False)
+                case CallDecl(ref) | PartialCallDecl(CallDecl(ref)):
+                    self._visit_ref(ref, isinstance(node.expr, PartialCallDecl))
+
+    def _visit_ref(self, ref: CallableRef, partial: bool) -> None:
+        match ref:
+            case UnnamedFunctionRef((), res):
+                # Parameterless functions can share temporaries with their caller.
+                self(res)
+            case UnnamedFunctionRef(_, res):
+                if ref not in self.functions:
+                    child = self.functions[ref] = TraverseContext()
+                    child(res)
+                    self.references.update(child.references)
+            case _ if partial:
+                self.references.update(("partial", ref.ident.name))
+            case MethodRef(_, method):
+                if helper := NAMED_UNARY_METHODS.get(method):
+                    self.references.add(helper)
+            case FunctionRef(Ident("!=")):
+                self.references.add("ne")
+            case _:
+                self.references.add(ref.ident.name)
 
     def __call__(self, decl: AllDecls, toplevel: bool = False) -> None:  # noqa: C901, PLR0912
         if not toplevel:
@@ -224,12 +254,9 @@ class TraverseContext:
                         continue
                     self(de)
             case CallDecl(ref, exprs, _) | GetCostDecl(ref, exprs):
-                match ref:
-                    case UnnamedFunctionRef(_, res):
-                        self(res)
-                    case _:
-                        for e in exprs:
-                            self(e)
+                self._visit_ref(ref, False)
+                for expr in exprs:
+                    self(expr)
             case RunDecl(_, until, scheduler):
                 if until:
                     for f in until:
@@ -256,7 +283,7 @@ class TraverseContext:
                 for a in eg.to_actions:
                     self(a)
             case TypedExprDecl():
-                self(decl.expr)
+                self._visit_expr(decl)
             case _:
                 assert_never(decl)
 
@@ -265,15 +292,12 @@ class TraverseContext:
 
 @dataclass
 class PrettyContext:
-    """
-
-    We need to build up a list of all the expressions we are pretty printing, so that we can see who has parents and who is mutated
-    and create temp variables for them.
-
-    """
+    """Collect assignments and render an expression in one Python scope."""
 
     decls: Declarations
-    parents: Mapping[AllDecls, int]
+    traversal: TraverseContext = field(default_factory=TraverseContext)
+    local: bool = False
+    reserved: set[str] = field(default_factory=set)
 
     # All the expressions we have saved as names
     names: dict[AllDecls, str] = field(default_factory=dict)
@@ -281,6 +305,13 @@ class PrettyContext:
     statements: list[str] = field(default_factory=list)
     # Mapping of type to the number of times we have generated a name for that type, used to generate unique names
     _gen_name_types: dict[str, int] = field(default_factory=lambda: defaultdict(lambda: 0))
+
+    def render(self, decl: AllDecls, *, ruleset_ident: Ident | None = None) -> str:
+        # Depth resets are in postorder, so each segment can use previously named segments.
+        for node, depth in self.traversal.depths.items():
+            if depth == 0:
+                self.names[node] = self._name_expr(node.tp.ident.name, self(node), copy_identifier=False)
+        return self(decl, ruleset_ident=ruleset_ident)
 
     def __call__(
         self, decl: AllDecls, *, unwrap_lit: bool = False, parens: bool = False, ruleset_ident: Ident | None = None
@@ -293,9 +324,11 @@ class PrettyContext:
         # We determine it's worth making a new line for this expression if the total characters
         # it would take up is > than some constant (~ line length).
         line_diff: int = len(expr) - LINE_DIFFERENCE
-        n_parents = self.parents[decl]
+        n_parents = self.traversal.parents[decl]
         if n_parents > 1 and (
             n_parents * line_diff > MAX_LINE_LENGTH
+            # Repeating a small subexpression can expand a shared function body exponentially.
+            or (self.local and isinstance(decl, TypedExprDecl) and isinstance(decl.expr, (CallDecl, GetCostDecl)))
             # Schedulers with multiple parents need to be the same object, b/c are created with hidden UUIDs
             or tp_name == "scheduler"
         ):
@@ -472,9 +505,9 @@ class PrettyContext:
         if isinstance(signature, FunctionSignature) and signature.mutates:
             first_arg = args[0]
             expr_str = self(first_arg)
-            # copy an identifier expression iff it has multiple parents (b/c then we can't mutate it directly)
-            has_multiple_parents = self.parents[first_arg] > 1
-            self.names[decl] = expr_name = self._name_expr(tp_name, expr_str, copy_identifier=has_multiple_parents)
+            # A captured receiver can also be used outside this scope.
+            shared = self.local or self.traversal.parents[first_arg] > 1
+            self.names[decl] = expr_name = self._name_expr(tp_name, expr_str, copy_identifier=shared)
             # Set the first arg to be the name of the mutated arg and return the name
             args[0] = TypedExprDecl(args[0].tp, LetRefDecl(expr_name))
         else:
@@ -555,8 +588,11 @@ class PrettyContext:
         assert_never(ref)
 
     def _generate_name(self, typ: str) -> str:
-        self._gen_name_types[typ] += 1
-        return f"_{typ}_{self._gen_name_types[typ]}"
+        while True:
+            self._gen_name_types[typ] += 1
+            name = f"_{typ}_{self._gen_name_types[typ]}"
+            if name not in self.reserved and name not in self.traversal.references:
+                return name
 
     def _name_expr(self, tp_name: str, expr_str: str, copy_identifier: bool) -> str:
         # tp_name =
@@ -610,15 +646,40 @@ class PrettyContext:
         """
         Pretty print the body of a function, partially applying some arguments.
         """
-        var_args = fn.args
-        replacements = dict(zip(var_args, args, strict=False))
-        var_args = var_args[len(args) :]
-        res = replace_typed_expr(fn.res, replacements)
-        arg_names = fn.args[len(args) :]
-        prefix = "lambda"
-        if arg_names:
-            prefix += f" {', '.join(self(a) for a in arg_names)}"
-        return f"{prefix}: {self(res)}"
+        if not fn.args:
+            return f"lambda: {self(fn.res)}"
+
+        scope = PrettyContext(
+            self.decls, self.traversal.functions[fn], local=True, _gen_name_types=self._gen_name_types
+        )
+        scope.reserved.update(scope.traversal.references)
+        # Captures resolve in the caller, before binding this function's parameters.
+        for formal, arg in zip(fn.args, args, strict=False):
+            value = self(arg, parens=True)
+            scope.names[formal] = value
+            try:
+                tree = ast.parse(value, mode="eval")
+            except SyntaxError:
+                # Visualization labels can contain non-Python placeholders.
+                continue
+            scope.reserved.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name))
+        params = []
+        for formal in fn.args[len(args) :]:
+            assert isinstance(formal.expr, UnboundVarDecl)
+            name = formal.expr.name
+            while name in scope.reserved:
+                name = "_" + name
+            scope.names[formal] = name
+            scope.reserved.add(name)
+            params.append(name)
+        body = scope.render(fn.res)
+        signature = ", ".join(params)
+        if not scope.statements:
+            return f"lambda {signature}: {body}" if params else f"lambda: {body}"
+        name = self._generate_name("fn")
+        block = "\n".join([*scope.statements, f"return {body}"])
+        self.statements.append(f"def {name}({signature}):\n{indent(block, '    ')}")
+        return name
 
 
 def is_valid_python_expr(s: str) -> bool:
