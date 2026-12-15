@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial, reduce
 from inspect import signature
-from itertools import count
 from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias, TypeVar, Unpack, cast, overload
 
@@ -1255,7 +1254,11 @@ converter(RuntimeFunction, UnstableFn, lambda rf: UnstableFn[*get_type_args()](r
 converter(partial, UnstableFn, lambda p: UnstableFn[*get_type_args()](p.func, *p.args))  # type: ignore[operator, misc]
 
 
-_lambda_bindings = count()
+@dataclass(frozen=True, kw_only=True)
+class _LambdaParameter(UnboundVarDecl):
+    """A parameter belongs to the function being traced, even when a nested function reuses its name."""
+
+    scope: object
 
 
 def _convert_function(fn: FunctionType) -> UnstableFn:
@@ -1263,10 +1266,9 @@ def _convert_function(fn: FunctionType) -> UnstableFn:
     decls = Declarations()
     return_type, *arg_types = [resolve_type_annotation_mutate(decls, tp) for tp in get_type_args()]
     arg_names = signature(fn).parameters
-    # In `saved = x; lambda x: saved - x`, Python resolves the two names correctly.
-    # Both symbolic values are called x, so comparing by name would turn the body into x - x.
+    scope = object()
     arg_decls = [
-        TypedExprDecl(tp.to_just(), UnboundVarDecl(name, binding=next(_lambda_bindings)))
+        TypedExprDecl(tp.to_just(), _LambdaParameter(name, scope=scope))
         for name, tp in zip(arg_names, arg_types, strict=True)
     ]
     with set_current_ruleset(None):

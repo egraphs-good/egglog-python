@@ -866,8 +866,6 @@ def is_callable_decl_constructor(decls: Declarations, decl: CallableDecl) -> boo
 class UnboundVarDecl:
     name: str
     egg_name: str | None = None
-    # Two lambdas can both bind an i64 named x. This ID only lasts until we assign positions.
-    binding: int | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
