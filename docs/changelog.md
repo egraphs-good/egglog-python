@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Resolve nested callable annotations on first use and keep importing AnyExpr silent [#495](https://github.com/egraphs-good/egglog-python/pull/495).
 - Preserve extraction errors when formatting fails and flag tree cost models passed to the greedy DAG extractor [#494](https://github.com/egraphs-good/egglog-python/pull/494).
 - Pass one iterable to `Vec`, `Set` and `MultiSet`, or use `.of` for positional elements, e.g. `Vec(xs)` or `Vec.of(a, b)`.
   `Map({k: v})` builds `Map.of(k, v)`. Extract it before reading `.value` [#493](https://github.com/egraphs-good/egglog-python/pull/493).

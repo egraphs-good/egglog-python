@@ -80,6 +80,25 @@ def test_per_egraph_configuration() -> None:
     assert not egraph.no_decomp()
 
 
+def test_cold_multiset_callable_annotation() -> None:
+    # MultiSet.map resolves a Callable while the enclosing UnstableFn is still being declared.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from egglog import MultiSet, UnstableFn, function, i64
+
+@function
+def hold(fn: UnstableFn[MultiSet[i64], i64]) -> i64: ...
+
+hold(lambda x: MultiSet([x]))
+""",
+        ],
+        check=True,
+    )
+
+
 def test_class_variables_without_future_annotations() -> None:
     # This module opts into string annotations. A fresh interpreter uses the
     # default mechanism, including deferred annotations on Python 3.14.

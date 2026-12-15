@@ -159,12 +159,6 @@ CLASS_DESCRIPTOR_METHODS = {
     *TYPE_DEFINED_METHODS,
 }
 
-# Set this globally so we can get access to PyObject when we have a type annotation of just object.
-# This is the only time a type annotation doesn't need to include the egglog type b/c object is top so that would be redundant statically.
-_PY_OBJECT_CLASS: RuntimeClass | None = None
-# Same for functions
-_UNSTABLE_FN_CLASS: RuntimeClass | None = None
-
 T = TypeVar("T")
 
 
@@ -191,15 +185,17 @@ def resolve_type_annotation(tp: object) -> tuple[DeclarationsLike, TypeOrVarRef]
         first, *_rest = get_args(tp)
         return resolve_type_annotation(first)
 
-    # If the type is `object` then this is assumed to be a PyObjectLike, i.e. converted into a PyObject
+    # Use the canonical builtins. A runtime __origin__ created by get_type_hints
+    # can still depend on the declarations of the type arguments being resolved.
     if tp is object:
-        assert _PY_OBJECT_CLASS
-        return resolve_type_annotation(_PY_OBJECT_CLASS)
-    # If the type is a `Callable` then convert it into a UnstableFn
+        from .builtins import PyObject  # noqa: PLC0415
+
+        return resolve_type_annotation(PyObject)
     if get_origin(tp) == Callable:
-        assert _UNSTABLE_FN_CLASS
+        from .builtins import UnstableFn  # noqa: PLC0415
+
         args, ret = get_args(tp)
-        return resolve_type_annotation(_UNSTABLE_FN_CLASS[(ret, *args)])
+        return resolve_type_annotation(cast("RuntimeClass", UnstableFn)[ret, *args])
     if isinstance(tp, RuntimeClass):
         return tp, tp.__egg_tp__
     raise TypeError(f"Unexpected type annotation {tp}")
@@ -286,12 +282,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
     )
 
     def __post_init__(self, _egg_has_params: bool) -> None:
-        global _PY_OBJECT_CLASS, _UNSTABLE_FN_CLASS
         ident = self.__egg_tp__.ident
-        if (ident) == Ident.builtin("PyObject"):
-            _PY_OBJECT_CLASS = self
-        elif ident == Ident.builtin("UnstableFn") and not self.__egg_tp__.args:
-            _UNSTABLE_FN_CLASS = self
         # cloudpickle resolves importable sorts by module and qualified name.
         # Otherwise it can restore a copy of the methods onto the live class.
         if ident.module:
