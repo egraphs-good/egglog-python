@@ -4496,9 +4496,9 @@ def test_binary_conversion_replaces_higher_cost_converter() -> None:
         pass
 
     converter(X, BigInt, lambda _: BigInt(111), cost=10)
-    assert EGraph().extract(i64(1) + X()).value == 112  # type: ignore[operator]
+    assert i64(1) + X() == BigInt(1) + BigInt(111)  # type: ignore[operator]
     converter(X, BigInt, lambda _: BigInt(222), cost=1)
-    assert EGraph().extract(i64(1) + X()).value == 223  # type: ignore[operator]
+    assert i64(1) + X() == BigInt(1) + BigInt(222)  # type: ignore[operator]
 
 
 @pytest.mark.parametrize(("cost", "expected"), [(10, 2), (2, 10)])
@@ -4508,14 +4508,14 @@ def test_conversion_accepts_virtual_subclass(cost: int, expected: int) -> None:
     converter(MutableSequence, BigInt, lambda _: BigInt(2), cost=2)  # type: ignore[type-abstract]
     items: list[int] = []
     assert convert(items, BigInt) == BigInt(expected)
-    assert EGraph().extract(BigInt(1) + items).value == expected + 1  # type: ignore[operator]
-    assert EGraph().extract(i64(1) + items).value == expected + 1  # type: ignore[operator]
+    assert BigInt(1) + items == BigInt(1) + BigInt(expected)  # type: ignore[operator]
+    assert i64(1) + items == BigInt(1) + BigInt(expected)  # type: ignore[operator]
 
     # A concrete registration takes precedence over both virtual bases.
     converter(list, BigInt, lambda _: BigInt(7), cost=3)
     assert convert(items, BigInt) == BigInt(7)
-    assert EGraph().extract(BigInt(1) + items).value == 8  # type: ignore[operator]
-    assert EGraph().extract(i64(1) + items).value == 8  # type: ignore[operator]
+    assert BigInt(1) + items == BigInt(1) + BigInt(7)  # type: ignore[operator]
+    assert i64(1) + items == BigInt(1) + BigInt(7)  # type: ignore[operator]
 
 
 def test_protocol_converter_does_not_block_other_sources() -> None:
@@ -4528,13 +4528,13 @@ def test_protocol_converter_does_not_block_other_sources() -> None:
     converter(HasValue, BigInt, lambda x: BigInt(x.value))  # type: ignore[type-abstract]
     converter(Sequence, BigInt, lambda _: BigInt(9))  # type: ignore[type-abstract]
     assert convert(WithValue(), BigInt) == BigInt(5)
-    assert EGraph().extract(i64(1) + WithValue()).value == 6  # type: ignore[operator]
-    assert EGraph().extract(WithValue() + i64(1)).value == 6  # type: ignore[operator]
+    assert i64(1) + WithValue() == BigInt(1) + BigInt(5)  # type: ignore[operator]
+    assert WithValue() + i64(1) == BigInt(5) + BigInt(1)  # type: ignore[operator]
     with pytest.raises(ConvertError):
         convert(object(), BigInt)
     items: list[int] = []
     assert convert(items, BigInt) == BigInt(9)
-    assert EGraph().extract(i64(1) + items).value == 10  # type: ignore[operator]
+    assert i64(1) + items == BigInt(1) + BigInt(9)  # type: ignore[operator]
 
 
 def test_binary_conversion_lookup_parent_class():

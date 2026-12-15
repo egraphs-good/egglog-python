@@ -204,15 +204,13 @@ def _all_conversions_from(tp: type) -> list[tuple[int, JustTypeRef, Callable[[An
 
     Returns a list of tuples of (cost, target type, conversion function).
     """
-    # Promotion must choose the same converter for each target as convert().
-    targets = dict.fromkeys(target for source, target in CONVERSIONS if _matches_source(tp, source))
-    options = []
-    for target in targets:
-        conversion = _lookup_conversion(tp, target)
-        assert conversion is not None
-        cost, fn = conversion
-        options.append((cost, target, fn))
-    return options
+    # Several sources can match one target. Use the same winner as convert().
+    by_target = {
+        target: conversion
+        for source, target in CONVERSIONS
+        if _matches_source(tp, source) and (conversion := _lookup_conversion(tp, target)) is not None
+    }
+    return [(cost, target, fn) for target, (cost, fn) in by_target.items()]
 
 
 def identity(x: Any) -> Any:
