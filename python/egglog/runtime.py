@@ -46,6 +46,11 @@ __all__ = [
 UNIT_IDENT = Ident.builtin("Unit")
 COLLECTION_IDENTS = {Ident.builtin(name) for name in ("Vec", "Set", "MultiSet", "Map")}
 MAP_IDENT = Ident.builtin("Map")
+# Match the terms Rust extracts. Empty vectors already extract as vec-empty.
+_EMPTY_ALIASES: dict[CallableRef, CallableRef] = {
+    ClassMethodRef(MAP_IDENT, "empty"): InitRef(MAP_IDENT),
+    ClassMethodRef(Ident.builtin("Set"), "empty"): ClassMethodRef(Ident.builtin("Set"), "of"),
+}
 LIT_IDENTS = {Ident.builtin(name) for name in ("Unit", "PyObject", "i64", "f64", "Bool", "String")}
 
 
@@ -671,7 +676,10 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
             arg_exprs = (function_value, *arg_exprs)
         if collection_partial:
             bound_tp_params = return_tp.args
-        expr_decl = CallDecl(self.__egg_ref__, arg_exprs, bound_tp_params)
+        ref = self.__egg_ref__
+        if not arg_exprs:
+            ref = _EMPTY_ALIASES.get(ref, ref)
+        expr_decl = CallDecl(ref, arg_exprs, bound_tp_params)
         typed_expr_decl = TypedExprDecl(return_tp, expr_decl)
         # If there is not return type, we are mutating the first arg
         if not signature.return_type:
