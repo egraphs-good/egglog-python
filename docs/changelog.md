@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Drop Python 3.12 support under [SPEC 0](https://scientific-python.org/specs/spec-0000/). The minimum Python version is now 3.13 [#488](https://github.com/egraphs-good/egglog-python/pull/488).
 - Fix `ClassVar` declarations on Python 3.14 when a module uses the default annotation behavior [#482](https://github.com/egraphs-good/egglog-python/pull/482).
 - Publish releases with `uv`, then tag and fast-forward `main` directly without a release PR or redundant CI.
 - Fix missing macOS wheels for standard CPython 3.14 when building alongside free-threaded Python.
