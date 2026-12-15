@@ -3311,6 +3311,17 @@ def test_dynamic_cost_rejects_an_incompatible_overload_without_recording_it() ->
     assert not egraph.has_custom_cost(Rational.__add__)
 
 
+def test_actions_require_function_calls() -> None:
+    with pytest.raises(TypeError, match="set_cost"):
+        set_cost(i64(1), 3)
+    with pytest.raises(TypeError, match="delete"):
+        delete(i64(1))
+    with pytest.raises(TypeError, match="subsume"):
+        subsume(var("x", A))
+    with pytest.raises(TypeError, match="set_"):
+        set_(i64(1)).to(i64(2))
+
+
 def test_dynamic_cost_rejects_a_negative_literal() -> None:
     class Costed(Expr):
         def __init__(self, value: i64Like) -> None: ...

@@ -4,6 +4,7 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- Raise `TypeError` if the target of `set_`, `set_cost`, `delete` or `subsume` is a literal or variable, even under `python -O` [#489](https://github.com/egraphs-good/egglog-python/pull/489).
 - Preserve Egglog classes when loading a `PyObject` containing an expression or a type such as `Vec[i64]` [#486](https://github.com/egraphs-good/egglog-python/pull/486).
 - Keep named rules in their own phase and pick up rules added to a combined schedule after its first run [#485](https://github.com/egraphs-good/egglog-python/pull/485).
 - Keep outer values distinct when an `UnstableFn` parameter reuses their name [#484](https://github.com/egraphs-good/egglog-python/pull/484).
