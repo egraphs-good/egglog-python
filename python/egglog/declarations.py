@@ -329,6 +329,7 @@ class ClassDecl:
     methods: dict[str, FunctionCallableDecl] = field(default_factory=dict)
     properties: dict[str, FunctionCallableDecl] = field(default_factory=dict)
     preserved_methods: dict[str, Callable] = field(default_factory=dict)
+    preserved_class_methods: dict[str, Callable] = field(default_factory=dict)
     match_args: tuple[str, ...] = field(default=())
     doc: str | None = field(default=None)
 
@@ -777,8 +778,8 @@ class ConstantDecl:
         return FunctionSignature(return_type=self.type_ref.to_var())
 
 
-# special cases for partial function creation and application, which cannot use the normal python rules
-SpecialFunctions: TypeAlias = Literal["fn-partial", "fn-app"]
+# Calls whose argument types depend on the supplied function or collection.
+SpecialFunctions: TypeAlias = Literal["fn-partial", "fn-app", "collection-of"]
 
 
 @dataclass(frozen=True)

@@ -494,7 +494,7 @@ class TupleInt(Expr, ruleset=array_api_ruleset):
         """
         Create a TupleInt from a Vec of Ints.
 
-        >>> list(TupleInt(Vec(i64(1), i64(2), i64(3))))
+        >>> list(TupleInt(Vec([i64(1), i64(2), i64(3)])))
         [i64(1), i64(2), i64(3)]
         >>> list(TupleInt())
         []
@@ -1477,7 +1477,7 @@ MultiAxisIndexKeyLike: TypeAlias = "MultiAxisIndexKey | tuple[MultiAxisIndexKeyI
 converter(
     tuple,
     MultiAxisIndexKey,
-    lambda x: MultiAxisIndexKey.from_vec(Vec(*(convert(i, MultiAxisIndexKeyItem) for i in x))),
+    lambda x: MultiAxisIndexKey.from_vec(Vec(convert(i, MultiAxisIndexKeyItem) for i in x)),
 )
 converter(
     TupleInt, MultiAxisIndexKey, lambda ti: MultiAxisIndexKey(ti.length(), lambda i: MultiAxisIndexKeyItem.int(ti[i]))
@@ -1543,9 +1543,9 @@ class RecursiveValue(Expr):
     >>> convert(Value.from_int(42), RecursiveValue)
     RecursiveValue(Value.from_int(Int(42)))
     >>> convert((1, 2, 3), RecursiveValue)
-    RecursiveValue.vec(Vec(RecursiveValue(Value.from_int(Int(1))), RecursiveValue(Value.from_int(Int(2))), RecursiveValue(Value.from_int(Int(3)))))
+    RecursiveValue.vec(Vec([RecursiveValue(Value.from_int(Int(1))), RecursiveValue(Value.from_int(Int(2))), RecursiveValue(Value.from_int(Int(3)))]))
     >>> convert(((1,), (2,)), RecursiveValue)
-    RecursiveValue.vec(Vec(RecursiveValue.vec(Vec(RecursiveValue(Value.from_int(Int(1))))), RecursiveValue.vec(Vec(RecursiveValue(Value.from_int(Int(2)))))))
+    RecursiveValue.vec(Vec([RecursiveValue.vec(Vec([RecursiveValue(Value.from_int(Int(1)))])), RecursiveValue.vec(Vec([RecursiveValue(Value.from_int(Int(2)))]))]))
     """
 
     def __init__(self, value: ValueLike) -> None: ...
@@ -2815,7 +2815,7 @@ def get_monomial(x: Value) -> MultiSet[Value]:
     """
     Should be defined on all polynomials with one monomial created in `to_polynomial_ruleset`:
 
-        get_monomial(polynomial(MultiSet(xs))) => xs
+        get_monomial(polynomial(MultiSet([xs]))) => xs
     """
 
 
@@ -2824,7 +2824,7 @@ def get_sole_polynomial(xs: MultiSet[Value]) -> MultiSet[MultiSet[Value]]:
     """
     Should be defined on all monomials that contain a single polynomial created in `to_polynomial_ruleset`:
 
-        get_sole_polynomial(MultiSet(polynomial(xss))) => xss
+        get_sole_polynomial(MultiSet([polynomial(xss)])) => xss
     """
 
 
@@ -2840,20 +2840,20 @@ def to_polynomial_ruleset(
 ):
     yield rule(
         eq(n3).to(n1 + n2),
-        eq(mss).to(MultiSet(MultiSet(n1), MultiSet(n2))),
+        eq(mss).to(MultiSet([MultiSet([n1]), MultiSet([n2])])),
         name="add",
     ).then(
         union(n3).with_(polynomial(mss)),
-        set_(get_sole_polynomial(MultiSet(polynomial(mss)))).to(mss),
+        set_(get_sole_polynomial(MultiSet([polynomial(mss)]))).to(mss),
         delete(n1 + n2),
     )
     yield rule(
         eq(n3).to(n1 * n2),
-        eq(ms).to(MultiSet(n1, n2)),
+        eq(ms).to(MultiSet([n1, n2])),
         name="mul",
     ).then(
-        union(n3).with_(polynomial(MultiSet(ms))),
-        set_(get_monomial(polynomial(MultiSet(ms)))).to(ms),
+        union(n3).with_(polynomial(MultiSet([ms]))),
+        set_(get_monomial(polynomial(MultiSet([ms])))).to(ms),
         delete(n1 * n2),
     )
     yield rule(
@@ -2862,8 +2862,8 @@ def to_polynomial_ruleset(
         eq(ms).to(MultiSet.single(n1, i)),
         name="pow",
     ).then(
-        union(n3).with_(polynomial(MultiSet(ms))),
-        set_(get_monomial(polynomial(MultiSet(ms)))).to(ms),
+        union(n3).with_(polynomial(MultiSet([ms]))),
+        set_(get_monomial(polynomial(MultiSet([ms])))).to(ms),
         delete(n1**i),
     )
 
@@ -2878,7 +2878,7 @@ def to_polynomial_ruleset(
     ).then(
         union(n1).with_(polynomial(mss1)),
         delete(polynomial(mss)),
-        set_(get_sole_polynomial(MultiSet(n1))).to(mss1),
+        set_(get_sole_polynomial(MultiSet([n1]))).to(mss1),
     )
     yield rule(
         eq(n1).to(polynomial(mss)),
@@ -2890,7 +2890,7 @@ def to_polynomial_ruleset(
     ).then(
         union(n1).with_(polynomial(mss1)),
         delete(polynomial(mss)),
-        set_(get_sole_polynomial(MultiSet(n1))).to(mss1),
+        set_(get_sole_polynomial(MultiSet([n1]))).to(mss1),
     )
 
 
@@ -2920,7 +2920,7 @@ def factor_ruleset(
         remainder == mss.filter(partial(multiset_not_contains_swapped, picked_term)),
         name="factor",
     ).then(
-        union(n).with_(polynomial(MultiSet(factor.insert(polynomial(divided))) + remainder)),
+        union(n).with_(polynomial(MultiSet([factor.insert(polynomial(divided))]) + remainder)),
         delete(polynomial(mss)),
     )
 

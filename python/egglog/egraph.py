@@ -527,7 +527,10 @@ def _generate_class_decls(  # noqa: C901,PLR0912
                 mutates = method_name in ALWAYS_MUTATES_SELF
                 reverse_args = False
         if preserve or method_name in ALWAYS_PRESERVED:
-            cls_decl.preserved_methods[method_name] = fn
+            if isinstance(fn, classmethod):
+                cls_decl.preserved_class_methods[method_name] = fn.__func__
+            else:
+                cls_decl.preserved_methods[method_name] = fn
             continue
         locals = frame.f_locals
         ref: ClassMethodRef | MethodRef | PropertyRef | InitRef
@@ -547,6 +550,19 @@ def _generate_class_decls(  # noqa: C901,PLR0912
             msg = f"{cls_ident}.{method_name} Add the @method(...) decorator above @classmethod or @property"
 
             raise ValueError(msg)  # noqa: TRY004
+        if (
+            builtin
+            and isinstance(ref, InitRef)
+            and (cls_ident, egg_fn)
+            in {
+                (Ident.builtin("Map"), "map-of"),
+                (Ident.builtin("Vec"), "vec-of"),
+                (Ident.builtin("Set"), "set-of"),
+                (Ident.builtin("MultiSet"), "multiset-of"),
+            }
+        ):
+            decls.set_function_decl(ref, FunctionDecl("collection-of", builtin=True, egg_name=egg_fn))
+            continue
         special_function_name: SpecialFunctions | None = (
             "fn-partial" if egg_fn == "unstable-fn" else "fn-app" if egg_fn == "unstable-app" else None
         )

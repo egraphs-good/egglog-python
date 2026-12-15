@@ -40,8 +40,8 @@ expr2 = 6 + 2 * x
 
 @ruleset
 def math_ruleset(a: Math, b: Math, c: Math, i: i64, j: i64, xs: MultiSet[Math], ys: MultiSet[Math], zs: MultiSet[Math]):
-    yield rewrite(a + b).to(sum(MultiSet(a, b)))
-    yield rewrite(a * b).to(product(MultiSet(a, b)))
+    yield rewrite(a + b).to(sum(MultiSet([a, b])))
+    yield rewrite(a * b).to(product(MultiSet([a, b])))
     # 0 or 1 elements sums/products also can be extracted back to numbers
     yield rule(a == sum(xs), xs.length() == i64(1)).then(a == xs.pick())
     yield rule(a == product(xs), xs.length() == i64(1)).then(a == xs.pick())

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import ClassVar
+from typing import ClassVar, assert_type
 
 import pytest
 
@@ -77,7 +77,8 @@ def test_get_var_name():
         pytest.param(X.c(), X.c, (), id="classmethod"),
         pytest.param(X(), X, (), id="init"),
         pytest.param(X().m(X()), X.m, (X(), X()), id="method call"),
-        pytest.param(Vec(i64(1)), Vec, (i64(1),), id="generic class"),
+        pytest.param(Vec([i64(1)]), Vec, (i64(1),), id="generic class"),
+        pytest.param(Vec.of(i64(1)), Vec, (i64(1),), id="generic class of"),
         pytest.param(Vec[i64](), Vec[i64], (), id="generic parameter init"),
         pytest.param(Vec[i64].empty(), Vec[i64].empty, (), id="generic parameter classmethod"),
     ],
@@ -89,7 +90,16 @@ def test_callable(expr, fn, args):
 
 
 def test_callable_generic_applied():
-    assert get_callable_args(Vec(i64(1)), Vec[i64]) == (i64(1),)
+    assert get_callable_args(Vec([i64(1)]), Vec[i64]) == (i64(1),)
+    assert get_callable_args(Vec.of(i64(1)), Vec[i64]) == (i64(1),)
+
+
+def test_collection_args_types():
+    x, y = i64(1), String("y")
+    assert_type(get_callable_args(Vec([x]), Vec), tuple[i64, ...] | None)
+    assert_type(get_callable_args(Set.of(x), Set[i64]), tuple[i64, ...] | None)
+    assert_type(get_callable_args(MultiSet.of(x), MultiSet), tuple[i64, ...] | None)
+    assert_type(get_callable_args(Map({x: y}), Map[i64, String]), tuple[i64 | String, ...] | None)
 
 
 def test_callable_generic_applied_method():

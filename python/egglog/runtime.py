@@ -14,11 +14,11 @@ from __future__ import annotations
 import itertools
 import operator
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import InitVar, dataclass, field, replace
 from functools import partial
 from inspect import Parameter, Signature
-from typing import TYPE_CHECKING, Any, TypeVar, Union, assert_never, cast, get_args, get_origin
+from typing import Any, TypeVar, Union, assert_never, cast, get_args, get_origin
 
 import cloudpickle
 
@@ -26,10 +26,6 @@ from .declarations import *
 from .pretty import *
 from .thunk import Thunk
 from .type_constraint_solver import *
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
 
 __all__ = [
     "ALWAYS_MUTATES_SELF",
@@ -311,7 +307,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         if len(self.__egg_tp__.args) != len(desired_args):
             raise ValueError(f"Expected {desired_args} type args, got {len(self.__egg_tp__.args)}")
 
-    def __call__(self, *args: object, **kwargs: object) -> RuntimeExpr | None:
+    def __call__(self, /, *args: object, **kwargs: object) -> RuntimeExpr | None:
         """
         Create an instance of this kind by calling the __init__ classmethod
         """
@@ -331,7 +327,15 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
                 raise TypeError(msg)
             fn_arg, *partial_args = args
             del args
-            # Assumes we don't have types set for UnstableFn w/ generics, that they have to be inferred
+            # Collection constructors consume one iterable (or positional items for .of).
+            # The resulting primitive arguments are all captured, including both halves of map entries.
+            ctor = fn_arg.__self__ if isinstance(fn_arg, types.MethodType) and fn_arg.__name__ == "of" else fn_arg
+            if (
+                isinstance(ctor, RuntimeClass)
+                and (init := ctor.__egg_decls__.get_class_decl(ctor.__egg_tp__.ident).init)
+                and init.signature == "collection-of"
+            ):
+                return self._partial_collection(ctor, partial_args if ctor is fn_arg else [partial_args])
 
             # 1. Call it with the partial args, and use untyped vars for the rest of the args
             res = cast("Callable", fn_arg)(*partial_args, _egg_function_types=self.__egg_tp__.args)
@@ -355,7 +359,26 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             return RuntimeExpr.__from_values__(Declarations.create(self, res), TypedExprDecl(type_ref, value))
 
         fn = RuntimeFunction(self.__egg_decls_thunk__, Thunk.value(InitRef(name)), self.__egg_tp__.to_just())
-        return fn(*args, **kwargs)  # type: ignore[arg-type]
+        return fn(*args, **kwargs)
+
+    def _partial_collection(self, ctor: RuntimeClass, partial_args: list[object]) -> RuntimeExpr:
+        """Bind every item produced by the constructor, even for a single iterable argument."""
+        if fn_types := self.__egg_tp__.args:
+            result = fn_types[0].to_just()
+            if (
+                len(fn_types) != 1
+                or result.ident != ctor.__egg_tp__.ident
+                or (ctor.__egg_tp__.args and not ctor.__egg_tp__.matches_just({}, result))
+            ):
+                raise TypeError(f"Collection constructor {ctor} cannot have type {self}")
+            ctor = RuntimeClass(self.__egg_decls_thunk__, result.to_var())
+        collection = ctor(*partial_args)
+        assert collection is not None
+        typed = collection.__egg_typed_expr__
+        assert isinstance(typed.expr, CallDecl)
+        tp = JustTypeRef(self.__egg_tp__.ident, (typed.tp,))
+        value = PartialCallDecl(replace(typed.expr, bound_tp_params=typed.tp.args))
+        return RuntimeExpr.__from_values__(Declarations.create(self, collection), TypedExprDecl(tp, value))
 
     def __dir__(self) -> Iterable[str]:
         cls_decl = self.__egg_decls__._classes[self.__egg_tp__.ident]
@@ -363,6 +386,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
             list(cls_decl.class_methods)
             + list(cls_decl.class_variables)
             + list(cls_decl.preserved_methods)
+            + list(cls_decl.preserved_class_methods)
             + list(cls_decl.methods)
             + list(cls_decl.properties)
         )
@@ -394,7 +418,7 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         tp = TypeRefWithVars(self.__egg_tp__.ident, final_args)
         return RuntimeClass(Thunk.fn(Declarations.create, self, *decls_like), tp, _egg_has_params=True)
 
-    def __getattr__(self, name: str) -> RuntimeFunction | RuntimeExpr | Callable:  # noqa: C901
+    def __getattr__(self, name: str) -> RuntimeFunction | RuntimeExpr | Callable:  # noqa: C901, PLR0912
         if not isinstance(name, str):
             raise TypeError(f"Attribute name must be a string, got {name!r}")
         if name == "__origin__" and self.__egg_tp__.args:
@@ -426,6 +450,8 @@ class RuntimeClass(DelayedDeclarations, metaclass=ClassFactory):
         preserved_methods = cls_decl.preserved_methods
         if name in preserved_methods:
             res = preserved_methods[name]
+        elif name in cls_decl.preserved_class_methods:
+            res = types.MethodType(cls_decl.preserved_class_methods[name], self)
         # if this is a class variable, return an expr for it, otherwise, assume it's a method
         elif name in cls_decl.class_variables:
             return_tp = cls_decl.class_variables[name]
@@ -538,9 +564,7 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
     def __egg_ref__(self) -> CallableRef:
         return self.__egg_ref_thunk__()
 
-    def __call__(  # noqa: C901,PLR0912
-        self, *args: object, _egg_function_types: tuple[TypeOrVarRef, ...] | None = None, **kwargs: object
-    ) -> RuntimeExpr | None:
+    def __call__(self, /, *args: object, **kwargs: object) -> RuntimeExpr | None:  # noqa: C901, PLR0912
         from .conversion import resolve_literal  # noqa: PLC0415
 
         if isinstance(self.__egg_bound__, RuntimeExpr):
@@ -550,6 +574,11 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
         except Exception as e:
             e.add_note(f"Failed to find callable {self}")
             raise
+        _egg_function_types = (
+            None
+            if signature == "collection-of"
+            else cast("tuple[TypeOrVarRef, ...] | None", kwargs.pop("_egg_function_types", None))
+        )
         decls = self.__egg_decls__.copy()
         # Special case function application bc we dont support variadic generics yet generally
         if signature == "fn-app":
@@ -570,6 +599,20 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
                 (None,) * len(fn_arg_tps),
                 fn_return_tp.to_var(),
             )
+        elif signature == "collection-of":
+            ref = self.__egg_ref__
+            assert isinstance(ref, InitRef)
+            type_vars = decls.get_class_decl(ref.ident).type_vars
+            args = _collection_args(ref.ident, args, kwargs)
+            kwargs = {}
+            arg_types = type_vars * (len(args) // len(type_vars))
+            signature = FunctionSignature(
+                arg_types,
+                tuple(f"_{i}" for i in range(len(arg_types))),
+                (None,) * len(arg_types),
+                TypeRefWithVars(ref.ident, type_vars),
+            )
+            function_value = None
         else:
             function_value = None
             assert isinstance(signature, FunctionSignature)
@@ -662,6 +705,31 @@ class RuntimeFunction(DelayedDeclarations, metaclass=RuntimeFunctionMeta):
 DUMMY_VALUE = object()
 
 
+def _collection_args(ident: Ident, args: tuple[object, ...], kwargs: dict[str, object]) -> tuple[object, ...]:
+    """Flatten a Python iterable into arguments to an Egglog collection primitive."""
+    items = args[0] if args else ()
+    is_map = ident == Ident.builtin("Map")
+    if is_map:
+        if len(args) > 1:
+            raise TypeError(f"Map expected at most 1 positional argument, got {len(args)}")
+        msg = f"Map expected a mapping or iterable of (key, value) pairs, got {type(items).__name__}"
+        if isinstance(items, Mapping):
+            items = items.items()
+    else:
+        msg = f"{ident.name}() expects a single iterable of items (use {ident.name}.of(...) for positional items)"
+        if kwargs or len(args) > 1:
+            raise TypeError(msg)
+    if isinstance(items, (RuntimeExpr, str, bytes)):
+        raise TypeError(msg)
+    try:
+        entries = iter(cast("Iterable[Any]", items))
+    except TypeError:
+        raise TypeError(msg) from None
+    if is_map:
+        return tuple(item for k, v in itertools.chain(entries, kwargs.items()) for item in (k, v))
+    return tuple(entries)
+
+
 def to_py_signature(sig: FunctionSignature, decls: Declarations, optional_args: bool) -> Signature:
     """
     Convert to a Python signature.
@@ -747,6 +815,7 @@ class RuntimeExpr(DelayedDeclarations):
             list(cls_decl.class_methods)
             + list(cls_decl.class_variables)
             + list(cls_decl.preserved_methods)
+            + list(cls_decl.preserved_class_methods)
             + list(cls_decl.methods)
             + list(cls_decl.properties)
         )
@@ -817,6 +886,9 @@ _no_method_sentinel = object()
 def _get_expr_method(expr: RuntimeExpr, name: str) -> object:
     if name in (preserved_methods := expr.__egg_class_decl__.preserved_methods):
         return preserved_methods[name].__get__(expr)
+    if name in (class_methods := expr.__egg_class_decl__.preserved_class_methods):
+        cls = RuntimeClass(expr.__egg_decls_thunk__, expr.__egg_typed_expr__.tp.to_var())
+        return types.MethodType(class_methods[name], cls)
     if name in expr.__egg_class_decl__.methods:
         return RuntimeFunction(expr.__egg_decls_thunk__, Thunk.value(MethodRef(expr.__egg_class_ident__, name)), expr)
     return _no_method_sentinel

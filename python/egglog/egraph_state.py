@@ -11,6 +11,7 @@ import tempfile
 import weakref
 from base64 import standard_b64decode, standard_b64encode
 from dataclasses import InitVar, dataclass, field, replace
+from itertools import cycle
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, assert_never, cast, overload
 from uuid import UUID
@@ -1627,18 +1628,16 @@ class EGraphState:
                     ),
                 )
             case "Map":
-                k_tp, v_tp = tp.args
-                expr = CallDecl(ClassMethodRef(Ident.builtin("Map"), "empty"), (), (k_tp, v_tp))
-                for k, v in self.egraph.value_to_map(value).items():
-                    expr = CallDecl(
-                        MethodRef(Ident.builtin("Map"), "insert"),
-                        (
-                            TypedExprDecl(tp, expr),
-                            TypedExprDecl(k_tp, self.value_to_expr(k_tp, k)),
-                            TypedExprDecl(v_tp, self.value_to_expr(v_tp, v)),
-                        ),
-                    )
-                return expr
+                entries = self.egraph.value_to_map(value)
+                return CallDecl(
+                    InitRef(tp.ident),
+                    tuple(
+                        TypedExprDecl(item_tp, self.value_to_expr(item_tp, item))
+                        for pair in entries.items()
+                        for item_tp, item in zip(tp.args, pair, strict=True)
+                    ),
+                    () if entries else tp.args,
+                )
             case "Set":
                 xs_ = self.egraph.value_to_set(value)
                 (v_tp,) = tp.args
@@ -1683,18 +1682,20 @@ class EGraphState:
         # Find first callable ref whose return type matches and fill in arg types.
         for callable_ref in self.egg_fn_to_callable_refs.get(name, ()):
             signature = self.__egg_decls__.get_callable_decl(callable_ref).signature
-            if not isinstance(signature, FunctionSignature):
+            if signature == "collection-of" and callable_ref == InitRef(return_tp.ident):
+                arg_types: Iterable[JustTypeRef] = cycle(return_tp.args)
+                bound = return_tp.args
+            elif isinstance(signature, FunctionSignature) and signature.semantic_return_type.ident == return_tp.ident:
+                arg_types = TypeConstraintSolver().infer_arg_types(
+                    signature.arg_types, signature.semantic_return_type, signature.var_arg_type, return_tp
+                )
+                bound = ()
+            else:
                 continue
-            if signature.semantic_return_type.ident != return_tp.ident:
-                continue
-            arg_types = TypeConstraintSolver().infer_arg_types(
-                signature.arg_types, signature.semantic_return_type, signature.var_arg_type, return_tp
-            )
             args = tuple(
                 TypedExprDecl(tp, self.value_to_expr(tp, v)) for tp, v in zip(arg_types, partial_args, strict=False)
             )
-            call_decl = CallDecl(callable_ref, args)
-            return PartialCallDecl(call_decl)
+            return PartialCallDecl(CallDecl(callable_ref, args, bound))
         raise ValueError(f"Function '{name}' not found")
 
 
@@ -1798,21 +1799,7 @@ class FromEggState:
             value = term.value
             expr_decl = LitDecl(None if isinstance(value, bindings.Unit) else value.value)
         elif isinstance(term, bindings.TermApp):
-            if term.name == "map-of" and tp.ident == Ident.builtin("Map"):
-                if len(term.args) % 2:
-                    raise ValueError(f"Expected alternating key/value terms in map-of, got {len(term.args)} terms")
-                key_tp, value_tp = tp.args
-                expr_decl = CallDecl(ClassMethodRef(Ident.builtin("Map"), "empty"), (), (key_tp, value_tp))
-                for index in range(0, len(term.args), 2):
-                    expr_decl = CallDecl(
-                        MethodRef(Ident.builtin("Map"), "insert"),
-                        (
-                            TypedExprDecl(tp, expr_decl),
-                            self.resolve_term(term.args[index], key_tp),
-                            self.resolve_term(term.args[index + 1], value_tp),
-                        ),
-                    )
-            elif term.name == "py-object":
+            if term.name == "py-object":
                 (str_term,) = term.args
                 call = self.termdag.get(str_term)
                 assert isinstance(call, bindings.TermLit)
@@ -1828,7 +1815,7 @@ class FromEggState:
 
                 # Resolve what types the partially applied args are
                 assert tp.ident == Ident.builtin("UnstableFn")
-                call_decl = self.from_call(tp.args[0], bindings.TermApp(fn_name, arg_terms))
+                call_decl = self.from_call(tp.args[0], bindings.TermApp(fn_name, arg_terms), partial=True)
                 expr_decl = PartialCallDecl(call_decl)
             else:
                 expr_decl = self.from_call(tp, term)
@@ -1836,7 +1823,7 @@ class FromEggState:
             assert_never(term)
         return TypedExprDecl(tp, expr_decl)
 
-    def from_call(self, tp: JustTypeRef, term: bindings.TermApp) -> CallDecl:
+    def from_call(self, tp: JustTypeRef, term: bindings.TermApp, *, partial: bool = False) -> CallDecl:
         """
         Convert a call to a CallDecl.
 
@@ -1853,6 +1840,15 @@ class FromEggState:
             # This could be multiple types if the classmethod is ambiguous, like map create.
             possible_types: Iterable[JustTypeRef | None]
             signature = self.decls.get_callable_decl(callable_ref).signature
+            if signature == "collection-of":
+                if callable_ref != InitRef(tp.ident):
+                    continue
+                if len(term.args) % len(tp.args):
+                    raise ValueError(f"Expected alternating key/value terms in map-of, got {len(term.args)} terms")
+                children = tuple(
+                    self.resolve_term(arg, arg_tp) for arg, arg_tp in zip(term.args, cycle(tp.args), strict=False)
+                )
+                return CallDecl(callable_ref, children, tp.args if partial or not children else ())
             assert isinstance(signature, FunctionSignature)
             term_args = term.args[::-1] if signature.reverse_args else term.args
             if isinstance(callable_ref, ClassMethodRef | InitRef | MethodRef):

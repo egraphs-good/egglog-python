@@ -4,6 +4,13 @@ _This project uses semantic versioning_
 
 ## UNRELEASED
 
+- **Breaking change** for `Vec`, `Set`, and `MultiSet` constructors. Replace `Vec(a, b)` with `Vec([a, b])` or
+  `Vec.of(a, b)`. For a single element, use `Vec([a])` or `Vec.of(a)`. Replace `Vec(*xs)` with `Vec(xs)`.
+  Use explicit types for empty collections or plain Python values, as in `Vec[i64]()` or `Vec[i64]([1, 2])`.
+  Update partial applications in the same way, for example `UnstableFn(Vec[i64], [a, b])`.
+- Construct `Map` from a mapping, an iterable of key-value pairs, or keyword arguments.
+  Extracted maps now use `Map(...)` instead of a chain of `.insert()` calls.
+  `get_callable_args(expr, Map)` returns alternating keys and values. [#493](https://github.com/egraphs-good/egglog-python/pull/493).
 - Keep captured values and shared expressions in scope when printing functions and split long expressions into local assignments [#492](https://github.com/egraphs-good/egglog-python/pull/492).
 - Reject invalid function, conversion and registration arguments consistently with and without `python -O` [#491](https://github.com/egraphs-good/egglog-python/pull/491).
 - Keep literal constructors consistent with their declared types, including `f64(2)` and `value=`, and reject invalid arguments even under `python -O` [#490](https://github.com/egraphs-good/egglog-python/pull/490).

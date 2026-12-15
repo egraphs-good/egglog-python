@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from itertools import batched
 from typing import TYPE_CHECKING, TypeVar, Unpack, cast, overload
 
 import cloudpickle
@@ -17,10 +18,11 @@ from .runtime import *
 from .thunk import *
 
 if TYPE_CHECKING:
-    from .builtins import Bool, PyObject, String, UnstableFn, f64, i64
+    from .builtins import Bool, Map, MultiSet, PyObject, Set, String, UnstableFn, Vec, f64, i64
 
 
 T = TypeVar("T", bound=BaseExpr)
+V = TypeVar("V", bound=BaseExpr)
 TS = TypeVarTuple("TS", default=Unpack[tuple[BaseExpr, ...]])
 
 __all__ = [
@@ -77,6 +79,12 @@ def get_literal_value(x: object) -> object:
             fn, args = _deconstruct_call_decl(x.__egg_decls_thunk__, call)
             if not args:
                 return fn
+            if (
+                isinstance(call.callable, InitRef)
+                and x.__egg_decls__.get_callable_decl(call.callable).signature == "collection-of"
+            ):
+                # Rebuild the single Python argument without collapsing duplicate map keys.
+                return partial(fn, tuple(batched(args, 2)) if call.callable.ident == Ident.builtin("Map") else args)
             return partial(fn, *args)
     return None
 
@@ -139,6 +147,22 @@ def get_callable_args(x: T, fn: None = ...) -> tuple[BaseExpr, ...] | None: ...
 
 
 @overload
+def get_callable_args(x: Vec[T], fn: type[Vec[T] | Vec]) -> tuple[T, ...] | None: ...
+
+
+@overload
+def get_callable_args(x: Set[T], fn: type[Set[T] | Set]) -> tuple[T, ...] | None: ...
+
+
+@overload
+def get_callable_args(x: MultiSet[T], fn: type[MultiSet[T] | MultiSet]) -> tuple[T, ...] | None: ...
+
+
+@overload
+def get_callable_args(x: Map[T, V], fn: type[Map[T, V] | Map]) -> tuple[T | V, ...] | None: ...
+
+
+@overload
 def get_callable_args(x: T, fn: Callable[[Unpack[TS]], T]) -> tuple[*TS] | None: ...
 
 
@@ -148,6 +172,7 @@ def get_callable_args(x: T, fn: Callable[[Unpack[TS]], T] | None = None) -> tupl
     If a function is provided, it will only return the arguments if the expression is a call
     to that function.
 
+    For collection constructors, this returns the individual elements, or alternating keys and values for Map.
     Note that recursively calling the arguments is the safe way to walk the expression tree.
     """
     if not isinstance(cast("object", x), RuntimeExpr):

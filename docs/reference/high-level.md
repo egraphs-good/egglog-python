@@ -58,6 +58,49 @@ egraph.run(10)
 egraph.check(eq(expr1).to(expr2))
 ```
 
+## Collections
+
+Pass an iterable to `Vec`, `Set`, or `MultiSet`. Use `.of(...)` for individual elements.
+Egglog infers the element type from expressions. Specify it for an empty collection
+or to convert Python values at runtime, as in `Vec[i64]([1, 2])`.
+For static type checking, pass expressions such as `i64(1)` and `i64(2)`.
+
+```{code-cell} python
+xs = Vec([i64(1), i64(2)])
+assert xs == Vec.of(i64(1), i64(2))
+assert Vec[i64]().value == ()
+assert Set([i64(1), i64(1)]).value == {i64(1)}
+assert MultiSet.of(i64(1), i64(1)).value == [i64(1), i64(1)]
+```
+
+`Map` accepts a mapping or an iterable of key-value pairs. Keyword arguments
+add string keys after the supplied entries, including keywords such as `items`,
+`self`, and `_egg_function_types`. Specify both types for keyword-only calls
+such as `Map[String, i64](x=1)` or whenever the entries lack expressions
+for either keys or values.
+
+When the same key appears more than once at construction, the last value wins.
+This rule does not specify which value survives if distinct keys become equal later.
+Use `get_callable_args` to inspect the original sequence of keys and values before extraction.
+
+```{code-cell} python
+key = String("x")
+entries = Map([(key, i64(1)), (key, i64(2))])
+assert get_callable_args(entries, Map) == (key, i64(1), key, i64(2))
+assert egraph.extract(entries).value == {key: i64(2)}
+assert Map[String, i64]({"x": 1}, x=2).value == entries.value
+```
+
+Passing a collection constructor to `UnstableFn` captures the entire iterable.
+Call the result with no arguments.
+
+```{code-cell} python
+build = UnstableFn(Vec[i64], [i64(1), i64(2)])
+assert egraph.extract(build()).value == xs.value
+```
+
+## API reference
+
 ```{eval-rst}
 .. automodule:: egglog
    :members:

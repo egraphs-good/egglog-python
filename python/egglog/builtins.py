@@ -8,8 +8,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-from functools import partial, reduce
+from functools import partial
 from inspect import signature
+from itertools import batched
 from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias, TypeVar, Unpack, cast, overload
 
@@ -27,11 +28,11 @@ from .egraph import (
     method,
     set_current_ruleset,
 )
-from .runtime import RuntimeExpr, RuntimeFunction, resolve_type_annotation_mutate
+from .runtime import RuntimeClass, RuntimeExpr, RuntimeFunction, resolve_type_annotation_mutate
 from .thunk import Thunk
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator, Mapping
 
 
 __all__ = [
@@ -516,13 +517,18 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
     @method(preserve=True)  # type: ignore[prop-decorator]
     @property
     def value(self) -> dict[T, V]:
-        items = []
-        while args := get_callable_args(self, Map.insert):  # type: ignore[var-annotated]
+        items: list[tuple[T, V]] = []
+        while args := get_callable_args(self, Map.insert):
             self, k, v = args  # noqa: PLW0642
             items.append((k, v))
-        if get_callable_args(self, Map.empty) is None:
-            raise ExprValueError(self, "Map.empty or Map.insert")
-        return dict(reversed(items))
+        if (base := get_callable_args(self, Map[T, V])) is not None:
+            result: dict[T, V] = dict(batched(base, 2))
+        elif get_callable_args(self, Map.empty) is not None:
+            result = {}
+        else:
+            raise ExprValueError(self, "Map(...), Map.empty(), or Map.insert(...)")
+        result.update(reversed(items))
+        return result
 
     __match_args__ = ("value",)
 
@@ -537,6 +543,9 @@ class Map(BuiltinExpr, Generic[T, V], egg_sort="Map"):
     @method(preserve=True)
     def __contains__(self, key: T) -> bool:
         return key in self.value
+
+    @method(egg_fn="map-of")
+    def __init__(self, items: Mapping[T, V] | Iterable[tuple[T, V]] = (), /, **kwargs: V) -> None: ...
 
     @method(egg_fn="map-empty")
     @classmethod
@@ -568,11 +577,7 @@ A = TypeVar("A", bound=BaseExpr)
 converter(
     dict,
     Map,
-    lambda t: reduce(
-        (lambda acc, kv: acc.insert(convert(kv[0], get_type_args()[0]), convert(kv[1], get_type_args()[1]))),
-        t.items(),
-        Map[get_type_args()].empty(),  # type: ignore[misc]
-    ),
+    lambda t: Map[get_type_args()](t) if t else Map[get_type_args()].empty(),  # type: ignore[misc, operator]
 )
 
 MapLike: TypeAlias = Map[T, V] | dict[TO, VO]
@@ -591,9 +596,11 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
     @method(preserve=True)  # type: ignore[prop-decorator]
     @property
     def value(self) -> set[T]:
+        if get_callable_args(self, Set.empty) is not None:
+            return set()
         if (args := get_callable_args(self, Set[T])) is not None:
             return set(args)
-        raise ExprValueError(self, "Set(*xs)")
+        raise ExprValueError(self, "Set(xs) or Set.empty()")
 
     __match_args__ = ("value",)
 
@@ -612,7 +619,12 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
         return key in self.value
 
     @method(egg_fn="set-of")
-    def __init__(self, *args: T) -> None: ...
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
+    @method(preserve=True)
+    @classmethod
+    def of(cls, *items: T) -> Set[T]:
+        return cls(items)
 
     @method(egg_fn="set-empty")
     @classmethod
@@ -646,7 +658,7 @@ class Set(BuiltinExpr, Generic[T], egg_sort="Set"):
 converter(
     set,
     Set,
-    lambda t: Set(*(convert(x, get_type_args()[0]) for x in t)) if t else Set[get_type_args()[0]].empty(),  # type: ignore[misc]
+    lambda t: Set(convert(x, get_type_args()[0]) for x in t) if t else Set[get_type_args()[0]].empty(),  # type: ignore[misc]
 )
 
 SetLike: TypeAlias = Set[T] | set[TO]
@@ -680,7 +692,12 @@ class MultiSet(BuiltinExpr, Generic[T], egg_sort="MultiSet"):
         return key in self.value
 
     @method(egg_fn="multiset-of")
-    def __init__(self, *args: T) -> None: ...
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
+    @method(preserve=True)
+    @classmethod
+    def of(cls, *items: T) -> MultiSet[T]:
+        return cls(items)
 
     @method(egg_fn="multiset-intersection")
     def __and__(self, other: MultiSet[T]) -> MultiSet[T]: ...
@@ -770,7 +787,7 @@ def multiset_fold(f: Callable[[T, T], T], initial: T, xs: MultiSet[T]) -> T: ...
 converter(
     tuple,
     MultiSet,
-    lambda t: MultiSet(*(convert(x, get_type_args()[0]) for x in t)) if t else MultiSet[get_type_args()[0]](),  # type: ignore[operator,misc]
+    lambda t: MultiSet(convert(x, get_type_args()[0]) for x in t) if t else MultiSet[get_type_args()[0]](),  # type: ignore[operator, misc]
 )
 
 MultiSetLike: TypeAlias = MultiSet[T] | tuple[TO, ...]
@@ -1131,7 +1148,7 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
             return ()
         if (args := get_callable_args(self, Vec[T])) is not None:
             return args
-        raise ExprValueError(self, "Vec(*xs) or Vec.empty()")
+        raise ExprValueError(self, "Vec(xs) or Vec.empty()")
 
     __match_args__ = ("value",)
 
@@ -1148,7 +1165,12 @@ class Vec(BuiltinExpr, Generic[T], egg_sort="Vec"):
         return key in self.value
 
     @method(egg_fn="vec-of")
-    def __init__(self, *args: T) -> None: ...
+    def __init__(self, items: Iterable[T] = (), /) -> None: ...
+
+    @method(preserve=True)
+    @classmethod
+    def of(cls, *items: T) -> Vec[T]:
+        return cls(items)
 
     @method(egg_fn="vec-empty")
     @classmethod
@@ -1192,7 +1214,7 @@ for sequence_type in (list, tuple):
     converter(
         sequence_type,
         Vec,
-        lambda t: Vec(*(convert(x, get_type_args()[0]) for x in t)) if t else Vec[get_type_args()[0]].empty(),  # type: ignore[misc]
+        lambda t: Vec(convert(x, get_type_args()[0]) for x in t) if t else Vec[get_type_args()[0]].empty(),  # type: ignore[misc]
     )
 
 VecLike: TypeAlias = Vec[T] | tuple[TO, ...] | list[TO]
@@ -1246,8 +1268,16 @@ class UnstableFn(BuiltinExpr, Generic[T, *TS], egg_sort="UnstableFn"):
     def __call__(self, *args: *TS) -> T: ...
 
 
-# Method Type is for builtins like __getitem__
-converter(MethodType, UnstableFn, lambda m: UnstableFn[*get_type_args()](m.__func__, m.__self__))  # type: ignore[operator, misc]
+# Collection class methods retain the constructor type. Instance methods capture their receiver.
+converter(
+    MethodType,
+    UnstableFn,
+    lambda m: (
+        UnstableFn[*get_type_args()](m)  # type: ignore[operator, misc]
+        if isinstance(m.__self__, RuntimeClass)
+        else UnstableFn[*get_type_args()](m.__func__, m.__self__)  # type: ignore[operator, misc]
+    ),
+)
 # Ignore PLW0108.
 converter(RuntimeFunction, UnstableFn, lambda rf: UnstableFn[*get_type_args()](rf))  # type: ignore[operator, misc]
 # converter(RuntimeClass, UnstableFn, lambda rc: UnstableFn[*get_type_args()](rc))  # type: ignore[operator, misc]
