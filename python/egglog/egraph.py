@@ -3,13 +3,14 @@ from __future__ import annotations
 import contextlib
 import dis
 import inspect
+import itertools
 import pathlib
 import sys
 import tempfile
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import InitVar, dataclass, field, replace
-from functools import partial
+from functools import cached_property, partial
 from inspect import Parameter, currentframe, getmodule, signature
 from types import FrameType, FunctionType
 from typing import (
@@ -1265,7 +1266,11 @@ class EGraph:
         return self._run_schedule(limit_or_schedule)
 
     def _run_schedule(self, schedule: Schedule) -> RunReport:
-        self._add_decls(schedule)
+        self._state.ensure_open()
+        decls = schedule.__egg_decls__
+        self._state.add_declarations(replace(decls, _rulesets={}))
+        for ident, ruleset in decls._rulesets.items():
+            self._state.ruleset_to_egg(ident, ruleset)
         cmd = self._state.run_schedule_to_egg(schedule.schedule)
         (command_output,) = self._state.run_program(cmd)
         assert isinstance(command_output, bindings.RunScheduleOutput)
@@ -1768,23 +1773,20 @@ class EGraph:
             for name in (cmd.action.name,)
         )
         try:
-            egg_cmds = [egg_cmd for cmd in cmds for egg_cmd in self._commands_to_egg(cmd)]
+            pending: list[bindings._Command] = []
+            for cmd in cmds:
+                if isinstance(cmd, RewriteOrRule) and cmd.ruleset is not None:
+                    # Named rules share the schedule's registration cache. Apply any
+                    # earlier lets before installing a rule that might use them.
+                    self._state.run_program(*pending)
+                    pending.clear()
+                    self._state.ruleset_to_egg(cmd.ruleset.__egg_ident__, RulesetDecl([cmd.decl]))
+                else:
+                    decl = ActionCommandDecl(cmd.action) if isinstance(cmd, Action) else cmd.decl
+                    pending.extend(self._state.commands_to_egg(decl, Ident("")))
         finally:
             self._state.pending_let_names = previous_pending_let_names
-        self._state.run_program(*egg_cmds)
-
-    def _commands_to_egg(self, cmd: Command) -> list[bindings._Command]:
-        ruleset_ident = Ident("")
-        cmd_decl: CommandDecl
-        match cmd:
-            case RewriteOrRule(_, cmd_decl, ruleset):
-                if ruleset:
-                    ruleset_ident = ruleset.__egg_ident__
-            case Action(_, action):
-                cmd_decl = ActionCommandDecl(action)
-            case _:
-                assert_never(cmd)
-        return self._state.commands_to_egg(cmd_decl, ruleset_ident)
+        self._state.run_program(*pending)
 
     def function_size(self, fn: ExprCallable) -> int:
         """
@@ -2161,7 +2163,8 @@ def ruleset(
     """
     Creates a ruleset with the following rules.
 
-    If no name is provided, try using the name of the funciton.
+    A function supplies its name by default. Anonymous rulesets get a fresh name.
+    Rulesets with the same explicit name in a module contribute to the same group.
     """
     module: str | None
     if isinstance(rule_or_generator, FunctionType):
@@ -2218,6 +2221,8 @@ class Ruleset(Schedule):
     """
     A collection of rules, which can be run as a schedule.
     """
+
+    _next_generated_ident: ClassVar[Iterator[int]] = itertools.count()
 
     __egg_decls_thunk__: Callable[[], Declarations] = field(init=False)
     schedule: RunDecl = field(init=False)
@@ -2287,42 +2292,34 @@ class Ruleset(Schedule):
     def __or__(self, other: Ruleset | UnstableCombinedRuleset) -> UnstableCombinedRuleset:
         return unstable_combine_rulesets(self, other)
 
-    # Create a unique name if we didn't pass one from the user
-    @property
+    # An e-graph can retain this name after Python reuses the ruleset object's address.
+    @cached_property
     def __egg_ident__(self) -> Ident:
-        return self.ident or Ident(f"ruleset_{id(self)}")
+        return self.ident or Ident(f"ruleset_{next(self._next_generated_ident)}")
 
 
 @dataclass
 class UnstableCombinedRuleset(Schedule):
-    _next_generated_ident: ClassVar[int] = 0
+    _next_generated_ident: ClassVar[Iterator[int]] = itertools.count()
 
     __egg_decls_thunk__: Callable[[], Declarations] = field(init=False)
     schedule: RunDecl = field(init=False)
     ident: Ident | None
-    _generated_ident: Ident | None = field(default=None, init=False, repr=False)
     rulesets: InitVar[list[Ruleset | UnstableCombinedRuleset]]
 
     def __post_init__(self, rulesets: list[Ruleset | UnstableCombinedRuleset]) -> None:
-        if self.ident is None:
-            self._generated_ident = Ident(f"_combined_ruleset_{UnstableCombinedRuleset._next_generated_ident}")
-            UnstableCombinedRuleset._next_generated_ident += 1
         self.schedule = RunDecl(self.__egg_ident__, ())
-        # Don't use thunk so that this is re-evaluated each time its requsted, so that additions inside will
-        # be added after its been evaluated once.
+        # A child can gain rules after the first run.
         self.__egg_decls_thunk__ = partial(self._create_egg_decls, *rulesets)
 
-    @property
+    @cached_property
     def __egg_ident__(self) -> Ident:
-        if self.ident:
-            return self.ident
-        assert self._generated_ident is not None
-        return self._generated_ident
+        return self.ident or Ident(f"_combined_ruleset_{next(self._next_generated_ident)}")
 
     def _create_egg_decls(self, *rulesets: Ruleset | UnstableCombinedRuleset) -> Declarations:
-        decls = Declarations.create(*rulesets)
-        decls._rulesets[self.__egg_ident__] = CombinedRulesetDecl(tuple(r.__egg_ident__ for r in rulesets))
-        return decls
+        combined = CombinedRulesetDecl(tuple(r.__egg_ident__ for r in rulesets))
+        # Declaration order is installation order. Children must precede their parent.
+        return Declarations.create(*rulesets, Declarations(_rulesets={self.__egg_ident__: combined}))
 
     def __or__(self, other: Ruleset | UnstableCombinedRuleset) -> UnstableCombinedRuleset:
         return unstable_combine_rulesets(self, other)
@@ -2342,6 +2339,10 @@ class RewriteOrRule:
     __egg_decls__: Declarations
     decl: RewriteOrRuleDecl
     ruleset: Ruleset | None = None
+
+    def __post_init__(self) -> None:
+        if self.ruleset is not None:
+            self.ruleset.append(self)
 
     def __str__(self) -> str:
         return pretty_decl(self.__egg_decls__, self.decl)
@@ -2400,12 +2401,12 @@ class Action:
 # if the arguments are the same type of expression
 
 
-def rewrite(lhs: EXPR, ruleset: None = None, *, subsume: bool = False) -> _RewriteBuilder[EXPR]:
+def rewrite(lhs: EXPR, ruleset: Ruleset | None = None, *, subsume: bool = False) -> _RewriteBuilder[EXPR]:
     """Rewrite the given expression to a new expression."""
     return _RewriteBuilder(lhs, ruleset, subsume)
 
 
-def birewrite(lhs: EXPR, ruleset: None = None) -> _BirewriteBuilder[EXPR]:
+def birewrite(lhs: EXPR, ruleset: Ruleset | None = None) -> _BirewriteBuilder[EXPR]:
     """Rewrite the given expression to a new expression and vice versa."""
     return _BirewriteBuilder(lhs, ruleset)
 
@@ -2490,7 +2491,7 @@ def set_(lhs: BASE_EXPR) -> _SetBuilder[BASE_EXPR]:
 
 def rule(
     *facts: FactLike,
-    ruleset: None = None,
+    ruleset: Ruleset | None = None,
     name: str | None = None,
     eval_mode: RuleEvalMode = "seminaive",
     no_decomp: bool = False,
@@ -2535,8 +2536,8 @@ class _RewriteBuilder(Generic[EXPR]):
         lhs = to_runtime_expr(self.lhs)
         facts = _fact_likes(conditions)
         rhs = convert_to_same_type(rhs, lhs)
-        rule = RewriteOrRule(
-            Declarations.create(lhs, rhs, *facts, self.ruleset),
+        return RewriteOrRule(
+            Declarations.create(lhs, rhs, *facts),
             RewriteDecl(
                 lhs.__egg_typed_expr__.tp,
                 lhs.__egg_typed_expr__.expr,
@@ -2544,10 +2545,8 @@ class _RewriteBuilder(Generic[EXPR]):
                 tuple(f.fact for f in facts),
                 self.subsume,
             ),
+            self.ruleset,
         )
-        if self.ruleset:
-            self.ruleset.append(rule)
-        return rule
 
     def __str__(self) -> str:
         lhs = to_runtime_expr(self.lhs)
@@ -2563,18 +2562,16 @@ class _BirewriteBuilder(Generic[EXPR]):
         lhs = to_runtime_expr(self.lhs)
         facts = _fact_likes(conditions)
         rhs = convert_to_same_type(rhs, lhs)
-        rule = RewriteOrRule(
-            Declarations.create(lhs, rhs, *facts, self.ruleset),
+        return RewriteOrRule(
+            Declarations.create(lhs, rhs, *facts),
             BiRewriteDecl(
                 lhs.__egg_typed_expr__.tp,
                 lhs.__egg_typed_expr__.expr,
                 rhs.__egg_typed_expr__.expr,
                 tuple(f.fact for f in facts),
             ),
+            self.ruleset,
         )
-        if self.ruleset:
-            self.ruleset.append(rule)
-        return rule
 
     def __str__(self) -> str:
         lhs = to_runtime_expr(self.lhs)
@@ -2679,8 +2676,8 @@ class _RuleBuilder:
 
     def then(self, *actions: ActionLike) -> RewriteOrRule:
         actions = _action_likes(actions)
-        rule = RewriteOrRule(
-            Declarations.create(self.ruleset, *actions, *self.facts),
+        return RewriteOrRule(
+            Declarations.create(*actions, *self.facts),
             RuleDecl(
                 tuple(a.action for a in actions),
                 tuple(f.fact for f in self.facts),
@@ -2688,10 +2685,8 @@ class _RuleBuilder:
                 self.eval_mode,
                 self.no_decomp,
             ),
+            self.ruleset,
         )
-        if self.ruleset:
-            self.ruleset.append(rule)
-        return rule
 
     def __str__(self) -> str:
         # TODO: Figure out how to stringify rulebuilder that preserves statements

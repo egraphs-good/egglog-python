@@ -1170,6 +1170,66 @@ def test_integer_run_accepts_a_combined_ruleset() -> None:
     egraph.check(copied(i64(1)))
 
 
+def test_named_rules_wait_for_their_phase() -> None:
+    phase = ruleset(name="simplify")
+    ready = relation("ready")
+    a, b = constant("a", A), constant("b", A)
+    graph = EGraph(a, b, save_egglog_string=True)
+    graph.register(
+        rule(ruleset=phase, name="mark_ready").then(ready()),
+        rewrite(a, ruleset=phase).to(A()),
+        birewrite(b, ruleset=phase).to(A()),
+    )
+    graph.run(1)
+    graph.check_fail(ready())
+    graph.check_fail(eq(a).to(A()))
+    graph.check_fail(eq(b).to(A()))
+
+    # The rules were registered directly. Running the group by name is enough.
+    graph.run(ruleset(name="simplify"))
+    graph.check(ready(), eq(a).to(A()), eq(b).to(A()))
+    graph.run(phase)  # Installing mark_ready twice would fail.
+    egg_bindings.EGraph().parse_and_run_program(graph.as_egglog_string)
+
+
+def test_two_contributors_to_the_same_named_ruleset() -> None:
+    left = relation("left")
+    right = relation("right")
+    one = ruleset(rule().then(left()), name="parts")
+    two = ruleset(rule().then(right()), name="parts")
+    graph = EGraph()
+    graph.run(one + two)
+    graph.check(left(), right())
+
+
+def test_combined_ruleset_name_cannot_change_meaning() -> None:
+    first = ruleset(name="first")
+    second = ruleset(name="second")
+    graph = EGraph()
+    graph.run(unstable_combine_rulesets(first, second, name="both"))
+    with pytest.raises(ValueError, match="both"):
+        graph.run(unstable_combine_rulesets(first, name="both"))
+
+
+def test_combined_schedule_picks_up_new_rules() -> None:
+    simplify = ruleset()
+    step = simplify | ruleset()
+    hit = relation("hit")
+    graph = EGraph(save_egglog_string=True)
+    graph.run(step)
+    # A later import can extend an existing schedule, as in array_api_loopnest.
+    simplify.append(rule().then(hit()))
+    graph.push()
+    graph.run(step)
+    graph.check(hit())
+    graph.pop()
+    graph.check_fail(hit())
+
+    graph.run(step)
+    graph.check(hit())
+    egg_bindings.EGraph().parse_and_run_program(graph.as_egglog_string)
+
+
 def test_higher_order_builtin_callback_materializes_parameterized_builtin_dummy_args() -> None:
     input_map = Map[i64, Maybe[f64]].empty().insert(i64(1), Maybe[f64].some(f64(2.5)))
     initial: Map[i64, f64] = Map[i64, f64].empty()

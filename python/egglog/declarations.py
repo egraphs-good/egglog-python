@@ -207,13 +207,22 @@ class Declarations:
         return self
 
     def update_other(self, other: Declarations) -> None:
-        """
-        Updates the other decl with these values in place.
-        """
+        # Compose schedules in order. The graph installs each rule once.
+        for name, decl in self._rulesets.items():
+            existing = other._rulesets.get(name)
+            match decl, existing:
+                case RulesetDecl(rules), None:
+                    other._rulesets[name] = RulesetDecl(rules.copy())
+                case RulesetDecl(rules), RulesetDecl(previous):
+                    previous.extend(rules)
+                case CombinedRulesetDecl(), None:
+                    other._rulesets[name] = decl
+                case _ if existing != decl:
+                    msg = f"Conflicting ruleset declaration for {name}"
+                    raise ValueError(msg)
         other._functions |= self._functions
         other._classes |= self._classes
         other._constants |= self._constants
-        other._rulesets |= self._rulesets
 
     def get_callable_decl(self, ref: CallableRef) -> CallableDecl:  # noqa: PLR0911
         match ref:
