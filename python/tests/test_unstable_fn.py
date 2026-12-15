@@ -423,6 +423,18 @@ def test_nested_lambda_distinguishes_shadowed_parameter() -> None:
     tp = UnstableFn[UnstableFn[i64, i64], i64]
     fn = convert(subtract_from, tp)
     assert EGraph().extract(fn(i64(7))(i64(2))) == i64(5)
+    rebuilt = convert(eval(str(fn)), tp)
+    assert EGraph().extract(rebuilt(i64(7))(i64(2))) == i64(5)
+
+
+def test_printed_function_only_avoids_names_it_captures() -> None:
+    graph = EGraph()
+    tp = UnstableFn[i64, i64]
+    saved = graph.let("x", i64(7))
+    fn = convert(lambda x: saved - x, tp)
+    assert graph.extract(fn.value(x=i64(2))) == i64(5)  # type: ignore[call-arg]
+    rebuilt = convert(eval(str(fn), {"x": saved}), tp)
+    assert graph.extract(rebuilt(i64(2))) == i64(5)
 
 
 def test_closure_captures_the_argument_of_a_cost_lookup() -> None:
