@@ -1038,6 +1038,8 @@ def replace_typed_expr(typed_expr: TypedExprDecl, replacements: Mapping[TypedExp
                         typed_expr.tp,
                         call_decl if isinstance(typed_expr.expr, CallDecl) else PartialCallDecl(call_decl),
                     )
+                case GetCostDecl(ref, args):
+                    res = TypedExprDecl(typed_expr.tp, GetCostDecl(ref, tuple(_inner(a) for a in args)))
                 case _:
                     res = typed_expr
         traversed[typed_expr] = res
@@ -1056,7 +1058,7 @@ def collect_unbound_vars(typed_expr: TypedExprDecl) -> list[TypedExprDecl]:
             return
         seen.add(typed_expr)
         match typed_expr.expr:
-            case CallDecl(_, args) | PartialCallDecl(CallDecl(_, args)):
+            case CallDecl(_, args) | PartialCallDecl(CallDecl(_, args)) | GetCostDecl(_, args):
                 for arg in args:
                     visit(arg)
             case UnboundVarDecl(_):
