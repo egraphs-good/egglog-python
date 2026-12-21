@@ -388,7 +388,7 @@ class Panic:
     def __new__(cls, span: _Span, msg: str) -> Panic: ...
 
 @final
-class Expr_:  # noqa: N801
+class Expr_:
     span: _Span
     expr: _Expr
     def __new__(cls, span: _Span, expr: _Expr) -> Expr_: ...
